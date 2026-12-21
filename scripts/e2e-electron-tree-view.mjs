@@ -83,11 +83,20 @@ try {
   assert.deepEqual(await fingerprint('Raw'), before);
   assert.deepEqual(await fingerprint('Formatted'), formattedBefore);
   await view('tree');
+  assert.equal(
+    await evaluate(cdp, `document.querySelector('.json-tree-row[data-tree-id="6"]')?.getAttribute('aria-selected')`),
+    'true'
+  );
+  assert.equal(
+    await evaluate(cdp, `document.querySelector('.json-tree-row[data-tree-id="5"]')?.getAttribute('aria-expanded')`),
+    'true'
+  );
   await evaluate(cdp, `document.querySelector('.json-tree-list').focus()`);
   await pressShortcut(cdp, 'f', 'KeyF', 1);
   await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-find input'))`), 'tree search open');
   await insertText(cdp, 'needle-last');
   await waitFor(async () => (await details())?.includes('$.resultObject.items[1].name'), 'search reveals nested node');
+  assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-match.active')?.textContent`), 'needle-last');
   await pressShortcut(cdp, 'Escape', 'Escape', 0);
   await waitFor(() => evaluate(cdp, `!document.querySelector('.json-tree-find')`), 'search close');
   if (process.env.HANJSON_TREE_SCREENSHOT) {
@@ -271,6 +280,100 @@ try {
   );
   assert.equal(await evaluate(cdp, `Boolean(document.querySelector('.json-tree-full-value-trigger'))`), false);
   await view('text');
+
+  const longText = 'start-' + 'ABCDEFGH'.repeat(250) + '-TAIL-NEEDLE';
+  const browseFile = await saveManualJsonSample(
+    'tree-view-browse-search.json',
+    JSON.stringify({
+      needle: 'plain',
+      other: 'needle',
+      nested: { veryLong: longText },
+      items: Array.from({ length: 250 }, (_, i) => ({ id: i, label: `item-${i}` })),
+    })
+  );
+  await importSampleByE2eBridge(cdp, browseFile);
+  await ready();
+  await view('tree');
+  await expandRow(4);
+  await waitFor(
+    () =>
+      evaluate(
+        cdp,
+        `document.querySelector('.json-tree-list').scrollWidth > document.querySelector('.json-tree-list').clientWidth + 1000`
+      ),
+    'horizontal scroll'
+  );
+  await evaluate(
+    cdp,
+    `(() => { const el = document.querySelector('.json-tree-list'); el.scrollLeft = el.scrollWidth; })()`
+  );
+  const horizontal = await evaluate(cdp, `document.querySelector('.json-tree-list').scrollLeft`);
+  assert.ok(horizontal > 1000);
+  await selectRow(5);
+  await view('text');
+  await view('tree');
+  await waitFor(
+    () => evaluate(cdp, `document.querySelector('.json-tree-list').scrollLeft >= ${horizontal - 2}`),
+    'horizontal position restored'
+  );
+  assert.equal(
+    await evaluate(cdp, `document.querySelector('[data-tree-id="5"]').getAttribute('aria-selected')`),
+    'true'
+  );
+  await clickSelector(cdp, '.json-tree-search-trigger');
+  await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-find input'))`), 'scope search open');
+  await clickButtonByText(cdp, '仅 Key');
+  await insertText(cdp, 'needle');
+  await waitFor(
+    () =>
+      evaluate(
+        cdp,
+        `document.querySelector('.json-tree-match.active')?.closest('.json-tree-key')?.textContent === 'needle'`
+      ),
+    'key-only highlight'
+  );
+  await clickButtonByText(cdp, '仅 Value');
+  await waitFor(
+    () => evaluate(cdp, `Boolean(document.querySelector('.json-tree-value .json-tree-match.active'))`),
+    'value-only highlight'
+  );
+  await pressShortcut(cdp, 'Escape', 'Escape', 0);
+  await waitFor(() => evaluate(cdp, `!document.querySelector('.json-tree-find')`), 'scope search closed');
+  await clickButtonByText(cdp, '展开全部');
+  await evaluate(
+    cdp,
+    `(() => { const el = document.querySelector('.json-tree-list'); el.scrollTop = el.scrollHeight; el.scrollLeft = 0; })()`
+  );
+  await waitFor(() => evaluate(cdp, `document.querySelector('.json-tree-list').scrollTop > 1000`), 'browse tail');
+  const browseTop = await evaluate(cdp, `document.querySelector('.json-tree-list').scrollTop`);
+  const browseTitle = path.basename(browseFile);
+  await clickSelector(cdp, '.add-tab');
+  await importSampleByE2eBridge(cdp, file);
+  await ready();
+  await waitFor(
+    () => evaluate(cdp, `document.querySelector('.json-tree-row')?.dataset.treeId === '1'`),
+    'other tab tree'
+  );
+  await evaluate(
+    cdp,
+    `Array.from(document.querySelectorAll('.tab-title')).find(el => el.textContent === ${JSON.stringify(browseTitle)})?.click()`
+  );
+  await waitFor(
+    () =>
+      evaluate(
+        cdp,
+        `(() => { const el = document.querySelector('.json-tree-list'); return el.scrollTop >= Math.min(${browseTop}, el.scrollHeight - el.clientHeight) - 3 && document.querySelector('.json-tree-row:last-child')?.dataset.treeId === document.querySelector('.json-tree-spacer')?.dataset.nodeCount; })()`
+      ),
+    'tab vertical position restored'
+  );
+  assert.ok(
+    await evaluate(
+      cdp,
+      `document.querySelector('.json-tree-row:last-child')?.dataset.treeId === document.querySelector('.json-tree-spacer')?.dataset.nodeCount`
+    )
+  );
+  await view('text');
+  console.log('Tree browsing persistence, long row horizontal scrolling, scoped search and highlights passed');
 
   for (const size of [2, 20, 40]) {
     const source =

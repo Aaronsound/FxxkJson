@@ -3,6 +3,7 @@ import { createRef, type ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SEARCH_OPTIONS } from '../types/jsonTool';
 import { buildJsonTreeIndex } from '../utils/jsonTreeIndex';
+import { createJsonTreeViewStateCache } from '../utils/jsonTreeViewState';
 import { createTranslator } from '../utils/i18n';
 import { writeTextToClipboard } from '../utils/clipboard';
 import type { TreeWorkerRequest } from '../workers/jsonTree.worker';
@@ -146,12 +147,13 @@ describe('JsonTreeView', () => {
       worker.emit({
         type: 'search-result',
         requestId: request.requestId,
-        offsets: [fixture.indexOf('name')],
+        matches: [{ offset: fixture.indexOf('"name"'), field: 'key', start: 0, end: 4 }],
         hasMore: true,
-        next: 20,
+        next: { offset: 20, local: 0 },
       })
     );
     expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+    expect(document.querySelector('.json-tree-match.active')).toHaveTextContent('name');
     fireEvent.click(screen.getByText('Load more'));
     const next = worker.postMessage.mock.calls.at(-1)![0];
     expect(next).toMatchObject({ type: 'search', start: 20 });
@@ -160,9 +162,9 @@ describe('JsonTreeView', () => {
         worker.emit({
           type: 'search-result',
           requestId: next.requestId,
-          offsets: [fixture.lastIndexOf('name')],
+          matches: [{ offset: fixture.lastIndexOf('"name"'), field: 'key', start: 0, end: 4 }],
           hasMore: false,
-          next: 40,
+          next: { offset: 40, local: 0 },
         })
       );
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
@@ -173,9 +175,36 @@ describe('JsonTreeView', () => {
     expect(props.onSearchTermChange).toHaveBeenCalledWith('second');
     rerender(<JsonTreeView {...props} searchTerm="second" />);
     act(() =>
-      worker.emit({ type: 'search-result', requestId: request.requestId, offsets: [0], hasMore: false, next: 0 })
+      worker.emit({
+        type: 'search-result',
+        requestId: request.requestId,
+        matches: [],
+        hasMore: false,
+        next: { offset: 0, local: 0 },
+      })
     );
     expect(screen.queryByText('1/1')).not.toBeInTheDocument();
+  });
+
+  it('restores the browsing state only for the same document revision', () => {
+    const cache = createJsonTreeViewStateCache();
+    const first = setup({ documentKey: 'a:1', stateCache: cache });
+    act(() => first.worker.build());
+    first.toggle(2);
+    first.toggle(3);
+    fireEvent.click(first.node(4));
+    fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowLeft' });
+    first.unmount();
+    const second = setup({ documentKey: 'a:1', stateCache: cache });
+    act(() => second.worker.build());
+    expect(second.node(4)).toHaveAttribute('aria-selected', 'true');
+    expect(second.node(2)).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('separator')).toHaveAttribute('aria-valuenow', '250');
+    second.unmount();
+    const edited = setup({ documentKey: 'a:2', stateCache: cache });
+    act(() => edited.worker.build());
+    expect(edited.node(2)).toHaveAttribute('aria-expanded', 'false');
+    expect(edited.node(4)).toBeNull();
   });
 
   it('pages long values and reports copy errors', async () => {

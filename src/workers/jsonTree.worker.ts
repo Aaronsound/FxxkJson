@@ -1,15 +1,22 @@
 import { buildJsonTreeIndex } from '../utils/jsonTreeIndex';
-import { buildLineStarts, findTextSearchBatchAsync } from '../utils/searchText';
+import { searchJsonTree, type TreeSearchScope } from '../utils/jsonTreeSearch';
 import { SEARCH_BATCH_SIZE, type JsonSearchOptions } from '../types/jsonTool';
 import { layoutJsonTokens } from '../utils/losslessJson';
 
 export type TreeWorkerRequest =
   | { type: 'build'; text: string }
   | { type: 'copy'; requestId: number; start: number; end: number; mode: 'value' | 'compact' | 'formatted' }
-  | { type: 'search'; requestId: number; query: string; options: JsonSearchOptions; start: number };
+  | {
+      type: 'search';
+      requestId: number;
+      query: string;
+      options: JsonSearchOptions;
+      start: number;
+      localStart: number;
+      scope: TreeSearchScope;
+    };
 
 let text = '';
-let lineStarts: Uint32Array | null = null;
 let latestSearch = 0;
 
 self.onmessage = async (event: MessageEvent<TreeWorkerRequest>) => {
@@ -17,7 +24,6 @@ self.onmessage = async (event: MessageEvent<TreeWorkerRequest>) => {
   if (message.type === 'build') {
     try {
       text = message.text;
-      lineStarts = null;
       const index = buildJsonTreeIndex(text);
       self.postMessage({ type: 'built', index }, { transfer: [index.records.buffer] });
     } catch {
@@ -43,29 +49,33 @@ self.onmessage = async (event: MessageEvent<TreeWorkerRequest>) => {
   latestSearch = message.requestId;
   try {
     if (!message.query) return;
-    lineStarts ??= buildLineStarts(text);
-    const result = await findTextSearchBatchAsync(
+    const result = await searchJsonTree(
       text,
-      lineStarts,
-      lineStarts.length,
       message.query,
       message.options,
-      message.start,
+      message.scope,
+      { offset: message.start, local: message.localStart },
       SEARCH_BATCH_SIZE,
       () => latestSearch !== message.requestId
     );
-    if (!result.cancelled && latestSearch === message.requestId) {
+    if (latestSearch === message.requestId) {
       self.postMessage({
         type: 'search-result',
         requestId: message.requestId,
-        offsets: result.matches.map((match) => match.start),
+        matches: result.matches,
         hasMore: result.hasMore,
-        next: result.nextStartOffset,
+        next: result.next,
       });
     }
   } catch {
     if (latestSearch === message.requestId) {
-      self.postMessage({ type: 'search-result', requestId: message.requestId, offsets: [], hasMore: false, next: 0 });
+      self.postMessage({
+        type: 'search-result',
+        requestId: message.requestId,
+        matches: [],
+        hasMore: false,
+        next: { offset: 0, local: 0 },
+      });
     }
   }
 };

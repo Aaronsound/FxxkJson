@@ -1,5 +1,5 @@
 import type { OnMount } from '@monaco-editor/react';
-import { type FC, type MutableRefObject, Suspense, lazy } from 'react';
+import { type FC, type MutableRefObject, Suspense, lazy, useMemo } from 'react';
 import type {
   JsonEditPath,
   JsonSearchOptions,
@@ -14,6 +14,7 @@ import type { PaneFindPathItem } from './PaneFindWidget';
 import PaneFindWidget from './PaneFindWidget';
 import PaneProcessingStatus from './PaneProcessingStatus';
 import './JsonTreeView.css';
+import { createJsonTreeViewStateCache } from '../utils/jsonTreeViewState';
 
 const JsonTreeView = lazy(() => import('./JsonTreeView'));
 
@@ -133,161 +134,168 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
   onSelectRightRecentSearch,
   onUnescapeRightValue,
   t = defaultT,
-}) => (
-  <div
-    className="editor-pane right-editor-pane"
-    style={{
-      flex: '0 1 auto',
-      minWidth: 0,
-      display: 'flex',
-      flexDirection: 'column',
-      overflow: 'hidden',
-      overscrollBehavior: 'contain',
-    }}
-  >
-    <div className={`editor-pane-header ${isDarkMode ? 'dark' : ''}`}>
-      <strong className="editor-pane-header-title">{t('pane.formattedTitle')}</strong>
-      <span className={`editor-pane-header-meta ${isDarkMode ? 'dark' : ''}`}>{rightPaneMetaText}</span>
-      {onViewModeChange && (
-        <div className="json-view-switch" role="group" aria-label={t('tree.viewMode')}>
-          <button type="button" aria-pressed={viewMode === 'text'} onClick={() => onViewModeChange('text')}>
-            {t('tree.textView')}
-          </button>
-          <button type="button" aria-pressed={viewMode === 'tree'} onClick={() => onViewModeChange('tree')}>
-            {t('tree.title')}
-          </button>
-        </div>
-      )}
-      {viewMode === 'tree' && (
-        <button
-          type="button"
-          className="json-tree-search-trigger"
-          onClick={onOpenRightFind}
-          title={t('tree.search')}
-          aria-label={t('tree.search')}
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="6.5" cy="6.5" r="4.5" stroke="currentColor" strokeWidth="1.5" />
-            <path d="M10 10l4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-        </button>
-      )}
-      {viewMode === 'text' && (
-        <div className="editor-pane-header-flags">
-          <span
-            className={`editor-pane-header-flag ${shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer ? 'visible' : ''}`}
+}) => {
+  const treeStateCache = useMemo(() => createJsonTreeViewStateCache(), []);
+  return (
+    <div
+      className="editor-pane right-editor-pane"
+      style={{
+        flex: '0 1 auto',
+        minWidth: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        overscrollBehavior: 'contain',
+      }}
+    >
+      <div className={`editor-pane-header ${isDarkMode ? 'dark' : ''}`}>
+        <strong className="editor-pane-header-title">{t('pane.formattedTitle')}</strong>
+        <span className={`editor-pane-header-meta ${isDarkMode ? 'dark' : ''}`}>{rightPaneMetaText}</span>
+        {onViewModeChange && (
+          <div className="json-view-switch" role="group" aria-label={t('tree.viewMode')}>
+            <button type="button" aria-pressed={viewMode === 'text'} onClick={() => onViewModeChange('text')}>
+              {t('tree.textView')}
+            </button>
+            <button type="button" aria-pressed={viewMode === 'tree'} onClick={() => onViewModeChange('tree')}>
+              {t('tree.title')}
+            </button>
+          </div>
+        )}
+        {viewMode === 'tree' && (
+          <button
+            type="button"
+            className="json-tree-search-trigger"
+            onClick={onOpenRightFind}
+            title={t('tree.search')}
+            aria-label={t('tree.search')}
           >
-            {t('pane.lightFoldMode')}
-          </span>
-          <span className={`editor-pane-header-flag ${isLargeFileMode ? 'visible' : ''}`}>{t('pane.lightMode')}</span>
-        </div>
-      )}
-    </div>
-    <div className={`editor-pane-body ${isRightFindOpen && viewMode === 'text' ? 'pane-find-open' : ''}`}>
-      {isRightFindOpen && viewMode === 'text' && (
-        <PaneFindWidget
-          value={rightSearchTerm}
-          currentIndex={activeRightMatchCount > 0 ? normalizedRightMatchIndex + 1 : 0}
-          matchCount={activeRightMatchCount}
-          hasMore={rightSearchHasMore}
-          isLoadingMore={isRightSearchLoadingMore}
-          recentSearches={rightRecentSearches}
-          favoritePaths={rightPinnedPaths}
-          canPinPath={Boolean(rightSelectedRange)}
-          isDarkMode={isDarkMode}
-          placeholder={t('pane.rightSearchPlaceholder')}
-          searchOptions={rightSearchOptions}
-          onChange={onRightSearchTermChange}
-          onSearchOptionsChange={onRightSearchOptionsChange}
-          onLoadMore={onLoadMoreRightSearch}
-          onSelectRecentSearch={onSelectRightRecentSearch}
-          onPinPath={onPinCurrentRightPath}
-          onSelectFavoritePath={onSelectRightPinnedPath}
-          onPrev={onPrevRight}
-          onNext={onNextRight}
-          onClose={onCloseRightFind}
-          t={t}
-        />
-      )}
-      <div className="editor-pane-content">
-        {viewMode === 'tree' ? (
-          <Suspense fallback={<PaneProcessingStatus message={t('tree.building')} />}>
-            <JsonTreeView
-              key={treeDocumentKey}
-              ref={treeViewerRef}
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="6.5" cy="6.5" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+              <path d="M10 10l4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
+        {viewMode === 'text' && (
+          <div className="editor-pane-header-flags">
+            <span
+              className={`editor-pane-header-flag ${shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer ? 'visible' : ''}`}
+            >
+              {t('pane.lightFoldMode')}
+            </span>
+            <span className={`editor-pane-header-flag ${isLargeFileMode ? 'visible' : ''}`}>{t('pane.lightMode')}</span>
+          </div>
+        )}
+      </div>
+      <div className={`editor-pane-body ${isRightFindOpen && viewMode === 'text' ? 'pane-find-open' : ''}`}>
+        {isRightFindOpen && viewMode === 'text' && (
+          <PaneFindWidget
+            value={rightSearchTerm}
+            currentIndex={activeRightMatchCount > 0 ? normalizedRightMatchIndex + 1 : 0}
+            matchCount={activeRightMatchCount}
+            hasMore={rightSearchHasMore}
+            isLoadingMore={isRightSearchLoadingMore}
+            recentSearches={rightRecentSearches}
+            favoritePaths={rightPinnedPaths}
+            canPinPath={Boolean(rightSelectedRange)}
+            isDarkMode={isDarkMode}
+            placeholder={t('pane.rightSearchPlaceholder')}
+            searchOptions={rightSearchOptions}
+            onChange={onRightSearchTermChange}
+            onSearchOptionsChange={onRightSearchOptionsChange}
+            onLoadMore={onLoadMoreRightSearch}
+            onSelectRecentSearch={onSelectRightRecentSearch}
+            onPinPath={onPinCurrentRightPath}
+            onSelectFavoritePath={onSelectRightPinnedPath}
+            onPrev={onPrevRight}
+            onNext={onNextRight}
+            onClose={onCloseRightFind}
+            t={t}
+          />
+        )}
+        <div className="editor-pane-content">
+          {viewMode === 'tree' ? (
+            <Suspense fallback={<PaneProcessingStatus message={t('tree.building')} />}>
+              <JsonTreeView
+                key={treeDocumentKey}
+                documentKey={treeDocumentKey}
+                stateCache={treeStateCache}
+                ref={treeViewerRef}
+                text={formattedValue}
+                isDarkMode={isDarkMode}
+                isFindOpen={isRightFindOpen}
+                searchTerm={rightSearchTerm}
+                searchOptions={rightSearchOptions}
+                onSearchTermChange={onRightSearchTermChange}
+                onSearchOptionsChange={onRightSearchOptionsChange}
+                onCloseFind={onCloseRightFind}
+                onSelect={onSelectTreeNode ?? (() => {})}
+                onEditValue={onEditRightValue}
+                onDeleteValue={onDeleteRightValue}
+                onRenameKey={onRenameRightKey}
+                onUnescapeValue={onUnescapeRightValue}
+                t={t}
+              />
+            </Suspense>
+          ) : shouldUseDedicatedRightViewer && activeLargeViewerData ? (
+            <LargeJsonReadonlyViewer
+              ref={largeViewerRef}
               text={formattedValue}
+              data={activeLargeViewerData}
               isDarkMode={isDarkMode}
-              isFindOpen={isRightFindOpen}
+              wrapLongLines={wrapLongLines}
+              foldState={activeLargeViewerFoldState}
               searchTerm={rightSearchTerm}
               searchOptions={rightSearchOptions}
-              onSearchTermChange={onRightSearchTermChange}
-              onSearchOptionsChange={onRightSearchOptionsChange}
-              onCloseFind={onCloseRightFind}
-              onSelect={onSelectTreeNode ?? (() => {})}
+              searchMatches={largeViewerMatches}
+              activeMatchIndex={rightMatchIndex}
+              selectedRange={rightSelectedRange}
+              onFoldStateChange={onRightFoldStateChange}
+              onMatchCountChange={onRightMatchCountChange}
+              onLocateOffset={onLocateRightOffset}
+              onCopyPath={onCopyRightPath}
+              onCopyKey={onCopyRightKey}
+              onCopyValue={onCopyRightValue}
+              onCopyCompactJson={onCopyRightCompactJson}
+              onCopyFormattedJson={onCopyRightFormattedJson}
               onEditValue={onEditRightValue}
               onDeleteValue={onDeleteRightValue}
               onRenameKey={onRenameRightKey}
               onUnescapeValue={onUnescapeRightValue}
+              onOpenFind={onOpenRightFind}
               t={t}
             />
-          </Suspense>
-        ) : shouldUseDedicatedRightViewer && activeLargeViewerData ? (
-          <LargeJsonReadonlyViewer
-            ref={largeViewerRef}
-            text={formattedValue}
-            data={activeLargeViewerData}
-            isDarkMode={isDarkMode}
-            wrapLongLines={wrapLongLines}
-            foldState={activeLargeViewerFoldState}
-            searchTerm={rightSearchTerm}
-            searchOptions={rightSearchOptions}
-            searchMatches={largeViewerMatches}
-            activeMatchIndex={rightMatchIndex}
-            selectedRange={rightSelectedRange}
-            onFoldStateChange={onRightFoldStateChange}
-            onMatchCountChange={onRightMatchCountChange}
-            onLocateOffset={onLocateRightOffset}
-            onCopyPath={onCopyRightPath}
-            onCopyKey={onCopyRightKey}
-            onCopyValue={onCopyRightValue}
-            onCopyCompactJson={onCopyRightCompactJson}
-            onCopyFormattedJson={onCopyRightFormattedJson}
-            onEditValue={onEditRightValue}
-            onDeleteValue={onDeleteRightValue}
-            onRenameKey={onRenameRightKey}
-            onUnescapeValue={onUnescapeRightValue}
-            onOpenFind={onOpenRightFind}
-            t={t}
-          />
-        ) : !isBuildingDedicatedRightViewer ? (
-          <JsonMonacoEditor
-            onMount={onRightMount}
-            isDarkMode={isDarkMode}
-            largeMode={isLargeFileMode}
-            wrapLongLines={wrapLongLines}
-            readOnly
-            enableStructuralFolding={shouldEnableRightPaneFolding}
-            height="100%"
-          />
-        ) : null}
-      </div>
-      {!formattedValue && !isImportingActiveTab && !isBuildingDedicatedRightViewer && (
-        <div className="editor-empty-state">
-          <div className="editor-empty-state-mark" aria-hidden="true">
-            {'[ ]'}
-          </div>
-          <strong>
-            {processingStageText ?? (isFormattingActiveTab ? t('pane.formatting') : t('pane.formattedPlaceholder'))}
-          </strong>
-          {!processingStageText && !isFormattingActiveTab && <span>{t('pane.formattedEmptyHint')}</span>}
+          ) : !isBuildingDedicatedRightViewer ? (
+            <JsonMonacoEditor
+              onMount={onRightMount}
+              isDarkMode={isDarkMode}
+              largeMode={isLargeFileMode}
+              wrapLongLines={wrapLongLines}
+              readOnly
+              enableStructuralFolding={shouldEnableRightPaneFolding}
+              height="100%"
+            />
+          ) : null}
         </div>
-      )}
-      {isBuildingDedicatedRightViewer && !isImportingActiveTab && (
-        <PaneProcessingStatus message={processingStageText ?? t('pane.buildingLargeViewer')} />
-      )}
-      {processingStageText && !isBuildingDedicatedRightViewer && <PaneProcessingStatus message={processingStageText} />}
+        {!formattedValue && !isImportingActiveTab && !isBuildingDedicatedRightViewer && (
+          <div className="editor-empty-state">
+            <div className="editor-empty-state-mark" aria-hidden="true">
+              {'[ ]'}
+            </div>
+            <strong>
+              {processingStageText ?? (isFormattingActiveTab ? t('pane.formatting') : t('pane.formattedPlaceholder'))}
+            </strong>
+            {!processingStageText && !isFormattingActiveTab && <span>{t('pane.formattedEmptyHint')}</span>}
+          </div>
+        )}
+        {isBuildingDedicatedRightViewer && !isImportingActiveTab && (
+          <PaneProcessingStatus message={processingStageText ?? t('pane.buildingLargeViewer')} />
+        )}
+        {processingStageText && !isBuildingDedicatedRightViewer && (
+          <PaneProcessingStatus message={processingStageText} />
+        )}
+      </div>
     </div>
-  </div>
-);
+  );
+};
 
 export default RightJsonEditorPane;

@@ -28,6 +28,9 @@ import {
 import { useLargeJsonViewport } from '../hooks/useLargeJsonViewport';
 import { useLargeJsonContextMenu } from '../hooks/useLargeJsonContextMenu';
 import type { TreeWorkerRequest } from '../workers/jsonTree.worker';
+import type { JsonTreeViewState, JsonTreeViewStateCache } from '../utils/jsonTreeViewState';
+import type { TreeSearchCursor, TreeSearchMatch, TreeSearchScope } from '../utils/jsonTreeSearch';
+import type { ReactNode } from 'react';
 import LargeJsonContextMenu from './LargeJsonContextMenu';
 import type { LargeJsonReadonlyViewerHandle } from './LargeJsonReadonlyViewer';
 import PaneFindWidget from './PaneFindWidget';
@@ -40,6 +43,8 @@ const PREVIEW_LENGTH = 8000;
 const DEFAULT_FOLD: TreeFoldState = { expandedByDefault: false, exceptions: new Set([1]) };
 
 interface Props {
+  documentKey?: string;
+  stateCache?: JsonTreeViewStateCache;
   text: string;
   isDarkMode: boolean;
   isFindOpen: boolean;
@@ -57,32 +62,65 @@ interface Props {
 }
 
 type BuildResponse = { type: 'built'; index: JsonTreeIndex } | { type: 'error' };
-type SearchResponse = { type: 'search-result'; requestId: number; offsets: number[]; hasMore: boolean; next: number };
+type SearchResponse = {
+  type: 'search-result';
+  requestId: number;
+  matches: TreeSearchMatch[];
+  hasMore: boolean;
+  next: TreeSearchCursor;
+};
 type CopyResponse =
   | { type: 'copy-result'; value: string; requestId: number }
   | { type: 'copy-error'; requestId: number };
 
+function highlightTreeText(text: string, matches: TreeSearchMatch[], active?: TreeSearchMatch, offset = 0): ReactNode {
+  const chunks: ReactNode[] = [];
+  let position = 0;
+  for (const match of matches) {
+    if (match.start >= offset + text.length) break;
+    const start = Math.max(position, match.start - offset);
+    const end = Math.min(text.length, match.end - offset);
+    if (end <= start) continue;
+    chunks.push(text.slice(position, start));
+    chunks.push(
+      <mark key={start} className={match === active ? 'json-tree-match active' : 'json-tree-match'}>
+        {text.slice(start, end)}
+      </mark>
+    );
+    position = end;
+  }
+  if (!chunks.length) return text;
+  chunks.push(text.slice(position));
+  return chunks;
+}
+
 const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function JsonTreeView(props, ref) {
   const { text, searchTerm, searchOptions, isDarkMode, t } = props;
+  const [restored] = useState(() => (props.documentKey ? props.stateCache?.get(props.documentKey) : undefined));
+  const restoreScroll = useRef(
+    restored ? { top: restored.scrollTop, left: restored.scrollLeft, bottom: restored.atBottom } : null
+  );
+  const [contentWidth, setContentWidth] = useState(restored?.contentWidth ?? 0);
   const [index, setIndex] = useState<JsonTreeIndex | null>(null);
   const [error, setError] = useState(false);
-  const [fold, setFold] = useState(DEFAULT_FOLD);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [fold, setFold] = useState(restored?.fold ?? DEFAULT_FOLD);
+  const [selected, setSelected] = useState<number | null>(restored?.selected ?? null);
   const [pendingReveal, setPendingReveal] = useState<number | null>(null);
   const [part, setPart] = useState(0);
   const [fullValueNode, setFullValueNode] = useState<number | null>(null);
-  const [detailsOpen, setDetailsOpen] = useState(true);
-  const [detailsWidth, setDetailsWidth] = useState<number | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(restored?.detailsOpen ?? true);
+  const [detailsWidth, setDetailsWidth] = useState<number | null>(restored?.detailsWidth ?? null);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const resizeStart = useRef<{ x: number; width: number } | null>(null);
   const detailsRef = useRef<HTMLElement>(null);
   const [copyStatus, setCopyStatus] = useState<I18nKey | ''>('');
-  const [matches, setMatches] = useState<number[]>([]);
+  const [matches, setMatches] = useState<TreeSearchMatch[]>([]);
+  const [searchScope, setSearchScope] = useState<TreeSearchScope>('all');
   const [matchIndex, setMatchIndex] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loadingSearch, setLoadingSearch] = useState(false);
-  const nextOffset = useRef(0);
+  const nextOffset = useRef<TreeSearchCursor>({ offset: 0, local: 0 });
   const searchId = useRef(0);
   const copyId = useRef(0);
   const worker = useRef<Worker | null>(null);
@@ -91,8 +129,38 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
     onSelectRef.current = props.onSelect;
   }, [props.onSelect]);
   const containerRef = useRef<HTMLDivElement>(null);
-  const { scrollTop, viewportHeight, queueScrollTopUpdate } = useLargeJsonViewport({ containerRef });
+  const { scrollTop, viewportHeight, viewportWidth, queueScrollTopUpdate } = useLargeJsonViewport({ containerRef });
   const { contextMenu, setContextMenu, closeContextMenu } = useLargeJsonContextMenu({ searchTerm });
+
+  const savedState = useRef<JsonTreeViewState | null>(null);
+  useLayoutEffect(() => {
+    if (index)
+      savedState.current = {
+        fold,
+        selected,
+        scrollTop,
+        scrollLeft: containerRef.current?.scrollLeft ?? 0,
+        atBottom: false,
+        contentWidth,
+        detailsOpen,
+        detailsWidth,
+      };
+  }, [index, fold, selected, scrollTop, contentWidth, detailsOpen, detailsWidth]);
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    return () => {
+      const state = savedState.current;
+      if (state && props.documentKey && props.stateCache && element)
+        props.stateCache.set(props.documentKey, {
+          ...state,
+          scrollTop: element.scrollTop,
+          scrollLeft: element.scrollLeft,
+          atBottom:
+            element.scrollHeight > element.clientHeight &&
+            element.scrollHeight - element.clientHeight - element.scrollTop < 3,
+        });
+    };
+  }, [props.documentKey, props.stateCache]);
 
   useLayoutEffect(() => {
     const element = workspaceRef.current;
@@ -131,7 +199,7 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
               if (worker.current === current) setCopyStatus('tree.copyFailed');
             });
       } else if (result.requestId === searchId.current) {
-        setMatches((previous) => [...previous, ...result.offsets]);
+        setMatches((previous) => [...previous, ...result.matches]);
         nextOffset.current = result.next;
         setHasMore(result.hasMore);
         setLoadingSearch(false);
@@ -150,13 +218,15 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
     };
   }, [text]);
 
-  const sendSearch = (query: string, start: number) => {
+  const sendSearch = (query: string, cursor: TreeSearchCursor) => {
     worker.current?.postMessage({
       type: 'search',
       requestId: ++searchId.current,
       query,
       options: searchOptions,
-      start,
+      start: cursor.offset,
+      localStart: cursor.local,
+      scope: searchScope,
     } satisfies TreeWorkerRequest);
   };
 
@@ -164,7 +234,7 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
     setMatches([]);
     setMatchIndex(0);
     setHasMore(false);
-    nextOffset.current = 0;
+    nextOffset.current = { offset: 0, local: 0 };
     const query = props.isFindOpen ? searchTerm : '';
     if (!index || !worker.current || error) return;
     const requestId = ++searchId.current;
@@ -177,6 +247,8 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
           query,
           options: searchOptions,
           start: 0,
+          localStart: 0,
+          scope: searchScope,
         } satisfies TreeWorkerRequest);
       },
       query ? 120 : 0
@@ -185,7 +257,7 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
       window.clearTimeout(timer);
       searchId.current += 1;
     };
-  }, [index, searchTerm, searchOptions, props.isFindOpen, error]);
+  }, [index, searchTerm, searchOptions, searchScope, props.isFindOpen, error]);
 
   const rows = useMemo(() => (index ? buildTreeVisibleIds(index, fold) : null), [index, fold]);
   const count = rows?.length ?? index?.count ?? 0;
@@ -198,6 +270,24 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
   const last = Math.min(count, Math.ceil((logicalTop + height) / ROW_HEIGHT) + 6);
   const selectedRow = selected === null ? -1 : findTreeVisibleRow(rows, selected);
   const idAt = (row: number) => (rows ? rows[row] : row + 1);
+
+  // The windowed rows can have very different natural widths. Keep the widest
+  // measured row for this revision so the horizontal scrollbar never jumps
+  // backwards just because a long value scrolls out of the vertical viewport.
+  useLayoutEffect(() => {
+    const element = containerRef.current;
+    if (!index || !element) return;
+    let width = 0;
+    for (const row of element.querySelectorAll<HTMLElement>('.json-tree-row')) width = Math.max(width, row.scrollWidth);
+    if (width > contentWidth) setContentWidth(width);
+    if (restoreScroll.current) {
+      const { top, left, bottom } = restoreScroll.current;
+      element.scrollTop = bottom ? element.scrollHeight : top;
+      element.scrollLeft = left;
+      queueScrollTopUpdate(element.scrollTop);
+      restoreScroll.current = null;
+    }
+  }, [index, first, last, fold, viewportWidth, contentWidth, queueScrollTopUpdate]);
 
   const reveal = useCallback(
     (offset: number) => {
@@ -225,8 +315,22 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
   );
 
   useEffect(() => {
-    if (matches.length && props.isFindOpen) reveal(matches[matchIndex]);
+    if (matches.length && props.isFindOpen) reveal(matches[matchIndex].offset);
   }, [matches, matchIndex, reveal, props.isFindOpen]);
+  const matchesByNode = useMemo(() => {
+    const result = new Map<number, { key: TreeSearchMatch[]; value: TreeSearchMatch[] }>();
+    if (!index || !props.isFindOpen) return result;
+    for (const match of matches) {
+      const id = findTreeNodeAtOffset(index, match.offset);
+      let entry = result.get(id);
+      if (!entry) {
+        entry = { key: [], value: [] };
+        result.set(id, entry);
+      }
+      entry[match.field].push(match);
+    }
+    return result;
+  }, [index, matches, props.isFindOpen]);
 
   useLayoutEffect(() => {
     if (pendingReveal === null || !containerRef.current) return;
@@ -237,6 +341,18 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
     queueScrollTopUpdate(containerRef.current.scrollTop);
     setPendingReveal(null);
   }, [pendingReveal, rows, scale, height, queueScrollTopUpdate]);
+
+  useLayoutEffect(() => {
+    if (!props.isFindOpen || !matches.length) return;
+    const container = containerRef.current;
+    const mark = container?.querySelector<HTMLElement>('.json-tree-match.active');
+    if (!container || !mark) return;
+    const bounds = container.getBoundingClientRect();
+    const target = mark.getBoundingClientRect();
+    if (target.left < bounds.left || target.right > bounds.left + container.clientWidth) {
+      container.scrollLeft += target.left - bounds.left - 30;
+    }
+  }, [first, last, matches, matchIndex, props.isFindOpen, contentWidth]);
 
   const changeFold = (all: boolean) => {
     setFold({ expandedByDefault: all, exceptions: new Set() });
@@ -334,6 +450,18 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
     <div className={`json-tree-view ${isDarkMode ? 'dark' : ''} ${props.isFindOpen ? 'tree-find-open' : ''}`}>
       {props.isFindOpen && (
         <div className="json-tree-find">
+          <div className="json-tree-search-scope" role="group" aria-label={t('tree.searchScope')}>
+            {(['all', 'key', 'value'] as const).map((scope) => (
+              <button
+                key={scope}
+                type="button"
+                aria-pressed={searchScope === scope}
+                onClick={() => setSearchScope(scope)}
+              >
+                {t(scope === 'all' ? 'tree.searchAll' : scope === 'key' ? 'tree.searchKey' : 'tree.searchValue')}
+              </button>
+            ))}
+          </div>
           <PaneFindWidget
             value={searchTerm}
             currentIndex={matches.length ? matchIndex + 1 : 0}
@@ -413,21 +541,33 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
             </div>
           ) : null}
           {index && (
-            <div className="json-tree-spacer" data-node-count={index.count} style={{ height: scrollHeight }}>
+            <div
+              className="json-tree-spacer"
+              data-node-count={index.count}
+              style={{ height: scrollHeight, minWidth: contentWidth || undefined }}
+            >
               {Array.from({ length: Math.max(0, last - first) }, (_, number) => {
                 const row = first + number;
                 const node = readTreeNode(index, idAt(row));
                 const key = treeNodeKey(text, node);
+                const nodeMatches = matchesByNode.get(node.id);
+                const activeMatch = matches[matchIndex];
                 const code = text[node.value];
                 const container = code === '{' || code === '[';
                 const expanded = isTreeNodeExpanded(fold, node.id);
                 const countLabel = container
                   ? t(code === '{' ? 'tree.fields' : 'tree.items', { count: node.children })
                   : '';
+                const valueStart =
+                  selected === node.id &&
+                  activeMatch?.field === 'value' &&
+                  activeMatch.offset === node.value &&
+                  activeMatch.start >= PREVIEW_LENGTH
+                    ? Math.max(0, activeMatch.start - 120)
+                    : 0;
                 const value = container
                   ? ''
-                  : text.slice(node.value, Math.min(node.value + 600, node.end)) +
-                    (node.end - node.value > 600 ? '…' : '');
+                  : text.slice(node.value + valueStart, Math.min(node.value + valueStart + PREVIEW_LENGTH, node.end));
                 const depth = Math.min(node.depth, MAX_INDENT_DEPTH);
                 const { continuing, last: lastSibling } = treeBranchGuides(index, node.id, MAX_INDENT_DEPTH);
                 const branchX = depth * INDENT_WIDTH + 9;
@@ -549,7 +689,11 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
                         )}
                       </svg>
                       <span className="json-tree-key">
-                        {key === null ? 'JSON' : typeof key === 'number' ? `[${key}]` : key || '""'}
+                        {key === null
+                          ? 'JSON'
+                          : typeof key === 'number'
+                            ? `[${key}]`
+                            : highlightTreeText(key || '""', nodeMatches?.key ?? [], activeMatch)}
                       </span>
                       {container ? (
                         <span className={`json-tree-count ${expanded ? 'expanded' : ''}`} title={countLabel}>
@@ -561,7 +705,9 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
                           <span
                             className={`json-tree-value ${kind === 'string' ? 'large-json-token-string' : 'large-json-token-literal'}`}
                           >
-                            {value}
+                            {valueStart > 0 && '…'}
+                            {highlightTreeText(value, nodeMatches?.value ?? [], activeMatch, valueStart)}
+                            {node.end - node.value > valueStart + PREVIEW_LENGTH && '…'}
                           </span>
                         </>
                       )}

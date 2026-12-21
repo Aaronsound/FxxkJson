@@ -1,6 +1,6 @@
 /** JSON tokens, including whole strings. Never turn number tokens into JS numbers. */
-export function* jsonTokens(text: string) {
-  for (let index = 0; index < text.length; index += 1) {
+export function* jsonTokens(text: string, startOffset = 0) {
+  for (let index = startOffset; index < text.length; index += 1) {
     const code = text.charCodeAt(index);
     if (code <= 32) continue;
     const start = index;
