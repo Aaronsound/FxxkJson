@@ -123,6 +123,8 @@ type JsonToolToolbarInput = {
 
 type JsonToolPanesInput = {
   treeDocumentKey?: RightPaneProps['treeDocumentKey'];
+  treeRawRevision?: RightPaneProps['treeRawRevision'];
+  treeStateCache?: RightPaneProps['treeStateCache'];
   onRightViewModeChange?: RightPaneProps['onViewModeChange'];
   onSelectTreeNode?: RightPaneProps['onSelectTreeNode'];
   activeDocumentMeta: { rawLength: number };

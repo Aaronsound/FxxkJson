@@ -13,6 +13,7 @@ import type { I18nKey } from '../utils/i18n';
 import { writeTextToClipboard } from '../utils/clipboard';
 import { formatJsonPath, parseExactJsonPath } from '../utils/jsonPath';
 import { resolveTreePath } from '../utils/jsonTreePath';
+import { restoreTreeMutation, type TreeMutation } from '../utils/jsonTreeMutationState';
 import { getViewportContextMenuPosition } from '../utils/contextMenuPosition';
 import {
   buildTreeVisibleIds,
@@ -47,6 +48,7 @@ const DEFAULT_FOLD: TreeFoldState = { expandedByDefault: false, exceptions: new 
 
 interface Props {
   documentKey?: string;
+  rawRevision?: number;
   stateCache?: JsonTreeViewStateCache;
   text: string;
   isDarkMode: boolean;
@@ -62,6 +64,10 @@ interface Props {
   onRenameKey: (offset: number) => void;
   onUnescapeValue: (offset: number) => void;
   t: (key: I18nKey, params?: Record<string, string | number>) => string;
+}
+
+export interface JsonTreeViewHandle extends LargeJsonReadonlyViewerHandle {
+  prepareMutation: (mutation: TreeMutation, rawRevision: number) => void;
 }
 
 type BuildResponse = { type: 'built'; index: JsonTreeIndex } | { type: 'error' };
@@ -97,14 +103,21 @@ function highlightTreeText(text: string, matches: TreeSearchMatch[], active?: Tr
   return chunks;
 }
 
-const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function JsonTreeView(props, ref) {
+const JsonTreeView = forwardRef<JsonTreeViewHandle, Props>(function JsonTreeView(props, ref) {
   const { text, searchTerm, searchOptions, isDarkMode, t } = props;
   const [restored] = useState(() => (props.documentKey ? props.stateCache?.get(props.documentKey) : undefined));
   const restoreScroll = useRef(
     restored ? { top: restored.scrollTop, left: restored.scrollLeft, bottom: restored.atBottom } : null
   );
   const [contentWidth, setContentWidth] = useState(restored?.contentWidth ?? 0);
-  const [index, setIndex] = useState<JsonTreeIndex | null>(null);
+  const [cachedIndex] = useState(() =>
+    props.documentKey && text ? props.stateCache?.getIndex(props.documentKey) : undefined
+  );
+  const [index, setIndex] = useState<JsonTreeIndex | null>(() => {
+    if (props.documentKey && props.stateCache?.getMutation(props.documentKey, props.rawRevision ?? -1)) return null;
+    return cachedIndex ?? null;
+  });
+  const [indexSource, setIndexSource] = useState(cachedIndex ? 'cache' : 'worker');
   const [error, setError] = useState(false);
   const [fold, setFold] = useState(restored?.fold ?? DEFAULT_FOLD);
   const [selected, setSelected] = useState<number | null>(restored?.selected ?? null);
@@ -120,6 +133,12 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
   const detailsToggleRef = useRef<HTMLButtonElement>(null);
   const focusDetailsToggle = useRef(false);
   const [copyStatus, setCopyStatus] = useState<I18nKey | ''>('');
+  const [favorites, setFavorites] = useState(() =>
+    props.documentKey && text ? (props.stateCache?.getFavorites(props.documentKey) ?? []) : []
+  );
+  const [favoritesOpen, setFavoritesOpen] = useState(false);
+  const [favoriteStatus, setFavoriteStatus] = useState<I18nKey | ''>('');
+  const favoriteRequest = useRef(0);
   const [matches, setMatches] = useState<TreeSearchMatch[]>([]);
   const [searchScope, setSearchScope] = useState<TreeSearchScope | 'path'>('all');
   const [pathInput, setPathInput] = useState('');
@@ -192,10 +211,42 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
       return;
     }
     worker.current = current;
+    const applyIndex = async (next: JsonTreeIndex) => {
+      if (props.documentKey) props.stateCache?.setIndex(props.documentKey, next);
+      const mutation = props.documentKey
+        ? props.stateCache?.getMutation(props.documentKey, props.rawRevision ?? -1)
+        : undefined;
+      if (mutation) {
+        const restored = await restoreTreeMutation(text, next, mutation, () => worker.current !== current);
+        if (worker.current !== current) return;
+        if (props.documentKey) props.stateCache?.clearMutation(props.documentKey);
+        if (restored) {
+          const exceptions = new Set(restored.fold.exceptions);
+          for (
+            let parent = readTreeNode(next, restored.id).parent;
+            parent;
+            parent = readTreeNode(next, parent).parent
+          ) {
+            if (!isTreeNodeExpanded(restored.fold, parent)) {
+              if (exceptions.has(parent)) exceptions.delete(parent);
+              else exceptions.add(parent);
+            }
+          }
+          setFold({ ...restored.fold, exceptions });
+          setSelected(restored.id);
+          if (mutation.detailsOpen !== undefined) setDetailsOpen(mutation.detailsOpen);
+          if (mutation.detailsWidth !== undefined) setDetailsWidth(mutation.detailsWidth);
+          setPendingReveal(restored.id);
+          const node = readTreeNode(next, restored.id);
+          onSelectRef.current(node.value, node.end, treeNodePath(text, next, node.id));
+        }
+      }
+      if (worker.current === current) setIndex(next);
+    };
     current.onmessage = (event: MessageEvent<BuildResponse | SearchResponse | CopyResponse>) => {
       if (worker.current !== current) return;
       const result = event.data;
-      if (result.type === 'built') setIndex(result.index);
+      if (result.type === 'built') void applyIndex(result.index);
       else if (result.type === 'error') setError(true);
       else if (result.type === 'copy-result' || result.type === 'copy-error') {
         if (result.requestId !== copyId.current) return;
@@ -221,12 +272,17 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
       setLoadingSearch(false);
     };
     current.onmessageerror = () => setError(true);
-    current.postMessage({ type: 'build', text } satisfies TreeWorkerRequest);
+    if (cachedIndex) {
+      current.postMessage({ type: 'attach', text } satisfies TreeWorkerRequest);
+      setIndexSource('cache');
+      void applyIndex(cachedIndex);
+    } else current.postMessage({ type: 'build', text } satisfies TreeWorkerRequest);
     return () => {
       worker.current = null;
+      favoriteRequest.current++;
       current.terminate();
     };
-  }, [text]);
+  }, [text, cachedIndex, props.documentKey, props.rawRevision, props.stateCache]);
 
   const sendSearch = (query: string, cursor: TreeSearchCursor) => {
     worker.current?.postMessage({
@@ -447,6 +503,23 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
     unfoldAll: () => changeFold(true),
     focus: () => containerRef.current?.focus(),
     revealOffset: reveal,
+    prepareMutation: (mutation, rawRevision) => {
+      if (!index || !props.documentKey || !props.stateCache || selected === null) return;
+      if (props.rawRevision !== undefined && props.rawRevision + 1 !== rawRevision) return;
+      const node = readTreeNode(index, selected);
+      if (formatJsonPath(treeNodePath(text, index, node.id)) !== formatJsonPath(mutation.path)) return;
+      props.stateCache.prepareMutation({
+        mutation,
+        rawRevision,
+        sourceKey: props.documentKey,
+        oldId: node.id,
+        oldNext: node.next,
+        oldCount: index.count,
+        fold,
+        detailsOpen,
+        detailsWidth,
+      });
+    },
   }));
 
   const toggle = (id: number) => {
@@ -508,6 +581,31 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
 
   const selectedNode = index && selected !== null ? readTreeNode(index, selected) : null;
   const selectedKey = selectedNode ? treeNodeKey(text, selectedNode) : null;
+  const selectedPath = useMemo(
+    () => (index && selected !== null ? formatJsonPath(treeNodePath(text, index, selected)) : ''),
+    [index, selected, text]
+  );
+  const toggleFavorite = (path: string) => {
+    if (!props.documentKey || !props.stateCache || !path) return;
+    favoriteRequest.current++;
+    setFavorites(props.stateCache.toggleFavorite(props.documentKey, path));
+    setFavoriteStatus('');
+  };
+  const revealFavorite = async (value: string) => {
+    if (!index) return;
+    const path = parseExactJsonPath(value);
+    if (!path) return;
+    const request = ++favoriteRequest.current;
+    setFavoriteStatus('tree.locatingPath');
+    const result = await resolveTreePath(text, index, path, () => favoriteRequest.current !== request);
+    if (favoriteRequest.current !== request || result.status === 'cancelled') return;
+    if (result.status === 'found') {
+      if (containerRef.current) containerRef.current.scrollLeft = 0;
+      reveal(readTreeNode(index, result.id).value);
+      setFavoriteStatus('');
+      setFavoritesOpen(false);
+    } else setFavoriteStatus(result.status === 'ambiguous' ? 'tree.ambiguousPath' : 'tree.pathMissing');
+  };
   const selectedKind = selectedNode ? text[selectedNode.value] : '';
   const isSelectedContainer = selectedKind === '{' || selectedKind === '[';
   const selectedLength = selectedNode ? selectedNode.end - selectedNode.value : 0;
@@ -547,7 +645,10 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
   };
 
   return (
-    <div className={`json-tree-view ${isDarkMode ? 'dark' : ''} ${props.isFindOpen ? 'tree-find-open' : ''}`}>
+    <div
+      className={`json-tree-view ${isDarkMode ? 'dark' : ''} ${props.isFindOpen ? 'tree-find-open' : ''}`}
+      data-index-source={indexSource}
+    >
       {props.isFindOpen && (
         <div className="json-tree-find">
           <div className="json-tree-search-scope" role="group" aria-label={t('tree.searchScope')}>
@@ -685,6 +786,46 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
                   ))}
                 </div>
               )}
+            </div>
+          )}
+        </div>
+      )}
+      {favorites.length > 0 && (
+        <div className="json-tree-favorites">
+          <button
+            type="button"
+            className="json-tree-favorites-trigger"
+            aria-expanded={favoritesOpen}
+            onClick={() => {
+              favoriteRequest.current++;
+              setFavoriteStatus('');
+              setFavoritesOpen(!favoritesOpen);
+            }}
+          >
+            <span aria-hidden="true">★</span> {t('tree.favorites')} ({favorites.length}){' '}
+            <span aria-hidden="true">{favoritesOpen ? '▴' : '▾'}</span>
+          </button>
+          {favoritesOpen && (
+            <div className="json-tree-favorites-list">
+              {favorites.map((path) => (
+                <div className="json-tree-favorite-row" key={path}>
+                  <button type="button" title={path} onClick={() => void revealFavorite(path)}>
+                    {path}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${t('tree.removeFavorite')}: ${path}`}
+                    title={t('tree.removeFavorite')}
+                    onClick={() => {
+                      favoriteRequest.current++;
+                      toggleFavorite(path);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              {favoriteStatus && <p role="status">{t(favoriteStatus)}</p>}
             </div>
           )}
         </div>
@@ -1072,7 +1213,7 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
                   )}
                   <div className="json-tree-detail-path">
                     <span>{t('pane.metaPath')}</span>
-                    <code>{formatJsonPath(treeNodePath(text, index, selectedNode.id))}</code>
+                    <code>{selectedPath}</code>
                   </div>
                   <div className="json-tree-detail-actions">
                     <button type="button" onClick={() => void copyNode(selectedNode.id, 'key')}>
@@ -1084,6 +1225,15 @@ const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function J
                     <button type="button" onClick={() => void copyNode(selectedNode.id, 'path')}>
                       {t('context.copyPath')}
                     </button>
+                    {props.stateCache && props.documentKey && (
+                      <button
+                        type="button"
+                        aria-pressed={favorites.includes(selectedPath)}
+                        onClick={() => toggleFavorite(selectedPath)}
+                      >
+                        {t(favorites.includes(selectedPath) ? 'tree.removeFavorite' : 'tree.addFavorite')}
+                      </button>
+                    )}
                     <button type="button" onClick={() => props.onEditValue(selectedNode.value)}>
                       {t('context.editValue')}
                     </button>

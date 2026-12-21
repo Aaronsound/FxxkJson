@@ -129,6 +129,7 @@ try {
   assert.deepEqual(await fingerprint('Raw'), before);
   assert.deepEqual(await fingerprint('Formatted'), formattedBefore);
   await view('tree');
+  assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'cache');
   assert.equal(
     await evaluate(cdp, `document.querySelector('.json-tree-row[data-tree-id="6"]')?.getAttribute('aria-selected')`),
     'true'
@@ -145,6 +146,11 @@ try {
   assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-match.active')?.textContent`), 'needle-last');
   await pressShortcut(cdp, 'Escape', 'Escape', 0);
   await waitFor(() => evaluate(cdp, `!document.querySelector('.json-tree-find')`), 'search close');
+  await clickButtonByText(cdp, '收藏节点');
+  await waitFor(
+    () => evaluate(cdp, `document.querySelector('.json-tree-favorites-trigger')?.textContent.includes('(1)')`),
+    'favorite added'
+  );
   if (process.env.HANJSON_TREE_SCREENSHOT) {
     const screenshot = await captureElectronScreenshot(cdp);
     await writeFile(process.env.HANJSON_TREE_SCREENSHOT, Buffer.from(screenshot.data, 'base64'));
@@ -157,6 +163,27 @@ try {
   await waitFor(() => evaluate(cdp, `!document.querySelector('#json-edit-title')`), 'node edit save');
   await ready();
   await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-row'))`), 'tree rebuilt');
+  await waitFor(
+    async () => (await details())?.includes('$.resultObject.items[1].name') && (await details())?.includes('edited'),
+    'edited node selection restored'
+  );
+  assert.equal(
+    await evaluate(cdp, `document.querySelector(${JSON.stringify(row(5))})?.getAttribute('aria-expanded')`),
+    'true'
+  );
+  assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'worker');
+  await view('text');
+  await view('tree');
+  assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'cache');
+  await clickButtonByText(cdp, '折叠全部');
+  await clickSelector(cdp, '.json-tree-favorites-trigger');
+  await clickSelector(cdp, '.json-tree-favorite-row > button:first-child');
+  await waitFor(
+    async () => (await details())?.includes('$.resultObject.items[1].name') && (await details())?.includes('edited'),
+    'favorite jumps to edited value'
+  );
+  await clickButtonByText(cdp, '取消收藏');
+  assert.equal(await evaluate(cdp, `Boolean(document.querySelector('.json-tree-favorites-trigger'))`), false);
   assert.notDeepEqual(await fingerprint('Raw'), before);
   await clickButtonByText(cdp, '展开全部');
   await waitFor(
@@ -164,6 +191,44 @@ try {
     'tree fully expanded'
   );
   assert.match(await evaluate(cdp, `document.querySelector('.json-tree-spacer').textContent`), /edited/);
+  const mutationMenu = async (id, label) => {
+    await evaluate(
+      cdp,
+      `document.querySelector(${JSON.stringify(row(id))}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 150 }))`
+    );
+    await clickButtonByText(cdp, label);
+  };
+  await mutationMenu(10, '重命名 key');
+  await waitFor(
+    () => evaluate(cdp, `Boolean(document.querySelector('.right-node-mutation-card input'))`),
+    'tree rename dialog'
+  );
+  await evaluate(
+    cdp,
+    `(() => { const input = document.querySelector('.right-node-mutation-card input'); input.focus(); input.select(); })()`
+  );
+  await insertText(cdp, 'renamed');
+  await clickButtonByText(cdp, '确认重命名');
+  await waitFor(
+    async () => (await details())?.includes('$.resultObject.items[1].renamed'),
+    'renamed tree node restored'
+  );
+  await mutationMenu(10, '删除当前节点');
+  await waitFor(
+    () => evaluate(cdp, `Boolean(document.querySelector('.right-node-mutation-card'))`),
+    'tree delete dialog'
+  );
+  await clickButtonByText(cdp, '确认删除');
+  await waitFor(
+    () =>
+      evaluate(cdp, `document.querySelector('.json-tree-detail-path code')?.textContent === '$.resultObject.items[1]'`),
+    'deleted node parent selected'
+  );
+  assert.equal(
+    await evaluate(cdp, `document.querySelector(${JSON.stringify(row(5))})?.getAttribute('aria-expanded')`),
+    'true'
+  );
+  console.log('Tree node edit, rename, delete, favorite and cached index restoration passed');
   await clickButtonByText(cdp, '折叠全部');
   await waitFor(() => evaluate(cdp, `document.querySelectorAll('.json-tree-row').length === 1`), 'tree collapsed');
 
@@ -494,6 +559,7 @@ try {
       ),
     'tab vertical position restored'
   );
+  assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'cache');
   assert.ok(
     await evaluate(
       cdp,
@@ -520,6 +586,11 @@ try {
     const start = performance.now();
     await view('tree');
     const readyMs = performance.now() - start;
+    await view('text');
+    const cachedAt = performance.now();
+    await view('tree');
+    const cachedReadyMs = performance.now() - cachedAt;
+    assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'cache');
     const summaryStart = performance.now();
     await selectRow(1);
     await waitFor(async () => (await details())?.includes('Array ('), 'large root array summary');
@@ -618,10 +689,52 @@ try {
     await view('text');
     assert.deepEqual(await fingerprint('Raw'), raw);
     assert.deepEqual(await fingerprint('Formatted'), formatted);
+    if (size === 20) {
+      const records = JSON.parse(source);
+      const targetPath = `$[${records.length - 1}].nested.requestId`;
+      await view('tree');
+      await clickSelector(cdp, '.json-tree-search-trigger');
+      await waitFor(
+        () => evaluate(cdp, `Boolean(document.querySelector('.json-tree-find input'))`),
+        'large edit search'
+      );
+      await clickButtonByText(cdp, 'JSON Path');
+      await locatePath(targetPath);
+      await pressShortcut(cdp, 'Escape', 'Escape', 0);
+      await clickButtonByText(cdp, '收藏节点');
+      await clickButtonByText(cdp, '编辑当前值');
+      await waitFor(
+        () => evaluate(cdp, 'Boolean(window.__HANJSON_E2E_EDIT_MODAL__?.__editor)'),
+        'large node edit ready'
+      );
+      await evaluate(cdp, `window.__HANJSON_E2E_EDIT_MODAL__.__editor.setValue('"tree-retained-edit"')`);
+      const savedAt = performance.now();
+      await clickButtonByText(cdp, '更新当前节点');
+      await waitFor(() => evaluate(cdp, `!document.querySelector('#json-edit-title')`), 'large node save');
+      await ready();
+      await waitFor(
+        async () => (await details())?.includes(targetPath) && (await details())?.includes('tree-retained-edit'),
+        'large edited node restored'
+      );
+      console.log(JSON.stringify({ sizeMb: size, editedTreeReadyMs: Math.round(performance.now() - savedAt) }));
+      assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'worker');
+      await view('text');
+      await view('tree');
+      assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'cache');
+      await clickButtonByText(cdp, '折叠全部');
+      await clickSelector(cdp, '.json-tree-favorites-trigger');
+      await clickSelector(cdp, '.json-tree-favorite-row > button:first-child');
+      await waitFor(
+        async () => (await details())?.includes(targetPath) && (await details())?.includes('tree-retained-edit'),
+        'large favorite remains accurate'
+      );
+      await view('text');
+    }
     console.log(
       JSON.stringify({
         sizeMb: size,
         treeReadyMs: Math.round(readyMs),
+        cachedTreeReadyMs: Math.round(cachedReadyMs),
         summaryReadyMs: Math.round(summaryReadyMs),
         nodeCount,
         renderedRows: rendered,

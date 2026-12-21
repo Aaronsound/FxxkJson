@@ -15,6 +15,8 @@ import PaneFindWidget from './PaneFindWidget';
 import PaneProcessingStatus from './PaneProcessingStatus';
 import './JsonTreeView.css';
 import { createJsonTreeViewStateCache } from '../utils/jsonTreeViewState';
+import type { JsonTreeViewHandle } from './JsonTreeView';
+import type { JsonTreeViewStateCache } from '../utils/jsonTreeViewState';
 
 const JsonTreeView = lazy(() => import('./JsonTreeView'));
 
@@ -22,7 +24,9 @@ interface RightJsonEditorPaneProps {
   viewMode?: 'text' | 'tree';
   onViewModeChange?: (mode: 'text' | 'tree') => void;
   treeDocumentKey?: string;
-  treeViewerRef?: MutableRefObject<LargeJsonReadonlyViewerHandle | null>;
+  treeRawRevision?: number;
+  treeStateCache?: JsonTreeViewStateCache;
+  treeViewerRef?: MutableRefObject<JsonTreeViewHandle | null>;
   onSelectTreeNode?: (offset: number, end: number, path: JsonEditPath) => void;
   activeLargeViewerFoldState: LargeJsonFoldState;
   activeLargeViewerData: LargeJsonViewerData | null;
@@ -82,6 +86,8 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
   viewMode = 'text',
   onViewModeChange,
   treeDocumentKey,
+  treeRawRevision,
+  treeStateCache: sharedTreeStateCache,
   treeViewerRef,
   onSelectTreeNode,
   activeLargeViewerFoldState,
@@ -135,7 +141,7 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
   onUnescapeRightValue,
   t = defaultT,
 }) => {
-  const treeStateCache = useMemo(() => createJsonTreeViewStateCache(), []);
+  const treeStateCache = useMemo(() => sharedTreeStateCache ?? createJsonTreeViewStateCache(), [sharedTreeStateCache]);
   return (
     <div
       className="editor-pane right-editor-pane"
@@ -220,6 +226,7 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
               <JsonTreeView
                 key={treeDocumentKey}
                 documentKey={treeDocumentKey}
+                rawRevision={treeRawRevision}
                 stateCache={treeStateCache}
                 ref={treeViewerRef}
                 text={formattedValue}

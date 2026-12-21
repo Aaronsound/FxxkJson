@@ -1,7 +1,9 @@
 import type { OnMount } from '@monaco-editor/react';
 import type React from 'react';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type { LargeJsonReadonlyViewerHandle } from './components/LargeJsonReadonlyViewer';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { JsonTreeViewHandle } from './components/JsonTreeView';
+import { createJsonTreeViewStateCache } from './utils/jsonTreeViewState';
+import type { TreeMutation } from './utils/jsonTreeMutationState';
 import { formatJsonPath } from './utils/jsonPath';
 import JsonToolAppView from './components/JsonToolAppView';
 import { createJsonToolWorkspaceProps } from './hooks/createJsonToolWorkspaceProps';
@@ -50,7 +52,8 @@ import { useJsonErrorNavigation } from './hooks/useJsonErrorNavigation';
 
 const App: React.FC = () => {
   const [rightViewMode, setRightViewMode] = useState<'text' | 'tree'>('text');
-  const treeViewerRef = useRef<LargeJsonReadonlyViewerHandle | null>(null);
+  const treeViewerRef = useRef<JsonTreeViewHandle | null>(null);
+  const treeStateCache = useMemo(() => createJsonTreeViewStateCache(), []);
   const {
     activeTabId,
     warningsByTab,
@@ -85,6 +88,9 @@ const App: React.FC = () => {
     initialTabId: INITIAL_TAB_ID,
     initialTabTitle: 'HelloJson',
   });
+  useEffect(() => {
+    treeStateCache.prune(documentMetaByTab);
+  }, [treeStateCache, documentMetaByTab]);
   const {
     isLeftFindOpen,
     isLeftSearchLoadingMore,
@@ -645,6 +651,9 @@ const App: React.FC = () => {
     handleSaveEditJson,
     handleUnescapeEditJsonContent,
   } = useJsonEditActions({
+    onTreeMutation: (tabId, mutation, rawRevision) => {
+      if (activeTabIdRef.current === tabId) treeViewerRef.current?.prepareMutation(mutation, rawRevision);
+    },
     activeTab,
     beginPerformanceSession,
     closeEditJson: closeEditJsonWithCacheRelease,
@@ -660,6 +669,9 @@ const App: React.FC = () => {
   });
 
   const { applyRightNodeMutationAtOffset, copyNodeDetailAtOffset, copyValueAtOffset } = useRightNodeActions({
+    onTreeMutation: (tabId: string, mutation: TreeMutation, rawRevision: number) => {
+      if (activeTabIdRef.current === tabId) treeViewerRef.current?.prepareMutation(mutation, rawRevision);
+    },
     applyNodeMutationArtifacts,
     applyRawUpdate,
     ...{
@@ -746,6 +758,8 @@ const App: React.FC = () => {
     rightViewMode,
     treeViewerRef,
     treeDocumentKey: `${activeTab.id}:${activeDocumentMeta.formattedRevision}`,
+    treeRawRevision: activeDocumentMeta.formattedRawRevision,
+    treeStateCache,
     onRightViewModeChange: (mode) => {
       if (mode === rightViewMode) return;
       if (rightEditorRef.current) rightViewStateByTabRef.current[activeTab.id] = rightEditorRef.current.saveViewState();

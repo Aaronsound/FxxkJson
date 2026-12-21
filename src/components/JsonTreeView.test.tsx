@@ -7,8 +7,7 @@ import { createJsonTreeViewStateCache } from '../utils/jsonTreeViewState';
 import { createTranslator } from '../utils/i18n';
 import { writeTextToClipboard } from '../utils/clipboard';
 import type { TreeWorkerRequest } from '../workers/jsonTree.worker';
-import JsonTreeView from './JsonTreeView';
-import type { LargeJsonReadonlyViewerHandle } from './LargeJsonReadonlyViewer';
+import JsonTreeView, { type JsonTreeViewHandle } from './JsonTreeView';
 
 vi.mock('../utils/clipboard', () => ({ writeTextToClipboard: vi.fn(async () => {}) }));
 
@@ -23,7 +22,7 @@ class TreeWorkerMock {
     TreeWorkerMock.instances.push(this);
   }
   postMessage = vi.fn((message: TreeWorkerRequest) => {
-    if (message.type === 'build') this.text = message.text;
+    if (message.type === 'build' || message.type === 'attach') this.text = message.text;
   });
   emit(data: unknown) {
     this.onmessage?.({ data });
@@ -53,7 +52,7 @@ const initialProps = () => ({
 
 function setup(overrides: Partial<ComponentProps<typeof JsonTreeView>> = {}) {
   const props = { ...initialProps(), ...overrides };
-  const ref = createRef<LargeJsonReadonlyViewerHandle>();
+  const ref = createRef<JsonTreeViewHandle>();
   const result = render(<JsonTreeView {...props} ref={ref} />);
   const worker = TreeWorkerMock.instances.at(-1)!;
   const node = (id: number) => result.container.querySelector<HTMLElement>(`[data-tree-id="${id}"]`)!;
@@ -258,7 +257,8 @@ describe('JsonTreeView', () => {
     fireEvent.keyDown(screen.getByRole('separator'), { key: 'ArrowLeft' });
     first.unmount();
     const second = setup({ documentKey: 'a:1', stateCache: cache });
-    act(() => second.worker.build());
+    expect(second.worker.postMessage).toHaveBeenCalledWith({ type: 'attach', text: fixture });
+    expect(second.container.querySelector('.json-tree-view')).toHaveAttribute('data-index-source', 'cache');
     expect(second.node(4)).toHaveAttribute('aria-selected', 'true');
     expect(second.node(2)).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('separator')).toHaveAttribute('aria-valuenow', '250');
@@ -267,6 +267,52 @@ describe('JsonTreeView', () => {
     act(() => edited.worker.build());
     expect(edited.node(2)).toHaveAttribute('aria-expanded', 'false');
     expect(edited.node(4)).toBeNull();
+  });
+
+  it('restores a confirmed node edit without reusing stale index IDs', async () => {
+    const cache = createJsonTreeViewStateCache();
+    const first = setup({ documentKey: 'a:1', rawRevision: 1, stateCache: cache });
+    act(() => first.worker.build());
+    first.toggle(2);
+    first.toggle(3);
+    first.toggle(5);
+    fireEvent.click(first.node(4));
+    act(() => first.ref.current!.prepareMutation({ kind: 'replace', path: ['outer', 0, 'name'] }, 2));
+    first.unmount();
+    const text = fixture.replace('"first"', '[1,2,3]');
+    const second = setup({ documentKey: 'a:2', rawRevision: 2, stateCache: cache, text });
+    expect(second.worker.postMessage).toHaveBeenCalledWith({ type: 'build', text });
+    await act(async () => second.worker.build());
+    expect(second.node(4)).toHaveAttribute('aria-selected', 'true');
+    expect(second.node(8)).toHaveAttribute('aria-expanded', 'true');
+    expect(second.node(9)).toBeInTheDocument();
+    expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+  });
+
+  it('favorites exact paths, restores them after edits and reports missing nodes', async () => {
+    const cache = createJsonTreeViewStateCache();
+    const first = setup({ documentKey: 'a:1', stateCache: cache });
+    act(() => first.worker.build());
+    first.toggle(2);
+    first.toggle(3);
+    fireEvent.click(first.node(4));
+    fireEvent.click(screen.getByRole('button', { name: 'Add favorite' }));
+    expect(screen.getByRole('button', { name: 'Remove favorite' })).toBeInTheDocument();
+    first.unmount();
+    const second = setup({ documentKey: 'a:2', stateCache: cache, text: fixture.replace('"first"', '"edited"') });
+    act(() => second.worker.build());
+    fireEvent.click(screen.getByRole('button', { name: /Favorites \(1\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: '$.outer[0].name' }));
+    await waitFor(() => expect(second.node(4)).toHaveAttribute('aria-selected', 'true'));
+    expect(screen.getByText('"edited"', { selector: 'pre' })).toBeInTheDocument();
+    second.unmount();
+    const third = setup({ documentKey: 'a:3', stateCache: cache, text: '{"other":1}' });
+    act(() => third.worker.build());
+    fireEvent.click(screen.getByRole('button', { name: /Favorites \(1\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: '$.outer[0].name' }));
+    await waitFor(() => expect(screen.getByText('Node not found')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Remove favorite: $.outer[0].name' }));
+    expect(screen.queryByRole('button', { name: /Favorites/ })).not.toBeInTheDocument();
   });
 
   it('pages long values and reports copy errors', async () => {

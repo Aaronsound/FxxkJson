@@ -5,11 +5,13 @@ import { writeTextToClipboard } from '../utils/clipboard';
 import { getJsonLiteralDetails, type EditableNodePayload } from '../utils/jsonEditNodePayload';
 import { type JsonDocumentMetrics, shouldUseLargeModeForMetrics } from '../utils/jsonDocumentMetrics';
 import { applyJsonTextPatch } from '../utils/jsonTextPatch';
+import type { TreeMutation } from '../utils/jsonTreeMutationState';
 
 type CopyNodeDetailMode = 'path' | 'key' | 'compact-json' | 'formatted-json';
 type RightNodeMutationOperation = 'delete-node' | 'rename-node-key';
 
 interface UseRightNodeActionsArgs {
+  onTreeMutation?: (tabId: string, mutation: TreeMutation, rawRevision: number) => void;
   applyNodeMutationArtifacts: (
     tabId: string,
     result: WorkerMessage,
@@ -49,6 +51,7 @@ export function getJsonValueClipboardText(jsonLiteral: string) {
 }
 
 export function useRightNodeActions({
+  onTreeMutation,
   applyNodeMutationArtifacts,
   applyRawUpdate,
   getTabContent,
@@ -194,6 +197,11 @@ export function useRightNodeActions({
           throw new Error('JSON worker returned an empty result');
         }
 
+        onTreeMutation?.(
+          tabId,
+          isDelete ? { kind: 'delete', path: parsed.path } : { kind: 'rename', path: parsed.path, key: workerText },
+          getRawRevision(tabId) + 1
+        );
         const metrics = applyRawUpdate(tabId, updated);
         resetSearchState();
         const usedPatchedArtifacts = applyNodeMutationArtifacts(
@@ -233,6 +241,7 @@ export function useRightNodeActions({
       getRawRevision,
       getTabContent,
       logEvent,
+      onTreeMutation,
       queueFormatAfterEditSave,
       readEditableNodeAtOffset,
       requestWorkerEditJsonResult,

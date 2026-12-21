@@ -119,6 +119,8 @@ export function createJsonToolPanesProps(input: JsonToolWorkspaceInput) {
       viewMode: input.rightViewMode,
       treeViewerRef: input.treeViewerRef,
       treeDocumentKey: input.treeDocumentKey,
+      treeRawRevision: input.treeRawRevision,
+      treeStateCache: input.treeStateCache,
       onViewModeChange: input.onRightViewModeChange,
       onSelectTreeNode: input.onSelectTreeNode,
       activeLargeViewerFoldState,

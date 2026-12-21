@@ -20,10 +20,12 @@ import type { PerformanceSession } from './useJsonPerformanceTracking';
 import { applyJsonNodeMutationArtifacts } from './applyJsonNodeMutationArtifacts';
 import { applyJsonTextPatch } from '../utils/jsonTextPatch';
 import { JsonValidationError, type JsonErrorLocation } from '../utils/jsonErrorLocation';
+import type { TreeMutation } from '../utils/jsonTreeMutationState';
 
 type EditJsonTransformOperation = Extract<EditJsonWorkerOperation, 'escape-json' | 'unescape-json'>;
 
 interface UseJsonEditActionsArgs {
+  onTreeMutation?: (tabId: string, mutation: TreeMutation, rawRevision: number) => void;
   activeTab: Tab | null | undefined;
   beginPerformanceSession: (
     tabId: string,
@@ -67,6 +69,7 @@ interface UseJsonEditActionsArgs {
 }
 
 export function useJsonEditActions({
+  onTreeMutation,
   activeTab,
   beginPerformanceSession,
   closeEditJson,
@@ -147,6 +150,13 @@ export function useJsonEditActions({
       }
 
       const metrics = resolveJsonDocumentMetrics(updated, saveResult.rawMetrics);
+      if (isNodeEdit && editJsonSession?.path) {
+        onTreeMutation?.(
+          currentTabId,
+          { kind: 'replace', path: editJsonSession.path },
+          getRawRevision(currentTabId) + 1
+        );
+      }
       const largeMode = shouldUseLargeModeForMetrics(metrics);
       beginPerformanceSession(currentTabId, 'edit-save', currentTabTitle, null, metrics.textByteLength, largeMode);
 

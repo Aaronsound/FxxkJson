@@ -5,6 +5,7 @@ import { layoutJsonTokens } from '../utils/losslessJson';
 
 export type TreeWorkerRequest =
   | { type: 'build'; text: string }
+  | { type: 'attach'; text: string }
   | { type: 'copy'; requestId: number; start: number; end: number; mode: 'value' | 'compact' | 'formatted' }
   | {
       type: 'search';
@@ -21,6 +22,10 @@ let latestSearch = 0;
 
 self.onmessage = async (event: MessageEvent<TreeWorkerRequest>) => {
   const message = event.data;
+  if (message.type === 'attach') {
+    text = message.text;
+    return;
+  }
   if (message.type === 'build') {
     try {
       text = message.text;
