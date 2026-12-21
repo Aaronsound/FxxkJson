@@ -1,0 +1,383 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { saveManualJsonSample } from './manual-json-samples.mjs';
+import { createSampleJson, importSampleByE2eBridge } from './e2e-json-fixtures.mjs';
+import {
+  startElectronApp,
+  getAvailablePort,
+  connectAndPrepareElectronPage,
+  collectFailureArtifacts,
+  readElectronMemorySnapshot,
+} from './e2e-electron-app.mjs';
+import { evaluate, waitFor, clickSelector, clickButtonByText, pressShortcut, insertText } from './e2e-cdp-helpers.mjs';
+import { captureElectronScreenshot } from './e2e-screenshot.mjs';
+
+const require = createRequire(import.meta.url);
+const port = await getAvailablePort();
+const app = await startElectronApp({
+  appMain: path.resolve('dist-electron/main.js'),
+  cwd: process.cwd(),
+  electronCli: require.resolve('electron/cli.js'),
+  port,
+});
+let cdp;
+const ready = () =>
+  waitFor(
+    () =>
+      evaluate(
+        cdp,
+        `!document.querySelector('.editor-processing-layer') && !document.querySelector('.large-json-viewer-loading')`
+      ),
+    'format ready'
+  );
+const view = async (mode) => {
+  await clickSelector(cdp, `.json-view-switch button:${mode === 'tree' ? 'last' : 'first'}-child`);
+  if (mode === 'tree')
+    await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-row'))`), 'tree ready');
+  else
+    await waitFor(
+      () =>
+        evaluate(
+          cdp,
+          `!document.querySelector('.json-tree-view') && Boolean(document.querySelector('.right-editor-pane .monaco-editor, .right-editor-pane .large-json-viewer'))`
+        ),
+      'text ready'
+    );
+};
+const row = (id) => `.json-tree-row[data-tree-id="${id}"]`;
+const selectRow = (id) => clickSelector(cdp, row(id));
+const expandRow = (id) => clickSelector(cdp, `${row(id)} button`);
+const details = () => evaluate(cdp, `document.querySelector('.json-tree-details')?.textContent`);
+const fingerprint = (side) => evaluate(cdp, `window.__HANJSON_E2E_APP__.getActive${side}Fingerprint()`);
+try {
+  cdp = await connectAndPrepareElectronPage(port);
+  const sample =
+    '{"resultCode":"0","resultObject":{"items":[{"id":9007199254740993,"name":"中文😀"},{"id":2,"name":"needle-last"}]},"traceId":"trace-123"}';
+  const file = await saveManualJsonSample('tree-view-nested.json', sample);
+  await importSampleByE2eBridge(cdp, file);
+  await ready();
+  const before = await fingerprint('Raw');
+  const formattedBefore = await fingerprint('Formatted');
+  await view('tree');
+  assert.equal(await evaluate(cdp, `document.querySelectorAll('.json-tree-row').length`), 4);
+  await expandRow(3);
+  await expandRow(4);
+  await expandRow(5);
+  await selectRow(6);
+  assert.match(await details(), /9007199254740993/);
+  assert.match(await details(), /\$\.resultObject\.items\[0\]\.id/);
+  assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-detail-path > span').textContent`), 'JSON Path');
+  const clipboard = await evaluate(cdp, 'window.electronAPI.readClipboardText()');
+  try {
+    await clickButtonByText(cdp, '复制值');
+    await waitFor(
+      () => evaluate(cdp, `window.electronAPI.readClipboardText().then(value => value === '9007199254740993')`),
+      'exact copy'
+    );
+  } finally {
+    await evaluate(cdp, `window.electronAPI.writeClipboardText(${JSON.stringify(clipboard)})`);
+  }
+  await view('text');
+  assert.deepEqual(await fingerprint('Raw'), before);
+  assert.deepEqual(await fingerprint('Formatted'), formattedBefore);
+  await view('tree');
+  await evaluate(cdp, `document.querySelector('.json-tree-list').focus()`);
+  await pressShortcut(cdp, 'f', 'KeyF', 1);
+  await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-find input'))`), 'tree search open');
+  await insertText(cdp, 'needle-last');
+  await waitFor(async () => (await details())?.includes('$.resultObject.items[1].name'), 'search reveals nested node');
+  await pressShortcut(cdp, 'Escape', 'Escape', 0);
+  await waitFor(() => evaluate(cdp, `!document.querySelector('.json-tree-find')`), 'search close');
+  if (process.env.HANJSON_TREE_SCREENSHOT) {
+    const screenshot = await captureElectronScreenshot(cdp);
+    await writeFile(process.env.HANJSON_TREE_SCREENSHOT, Buffer.from(screenshot.data, 'base64'));
+  }
+  await clickButtonByText(cdp, '编辑当前值');
+  await waitFor(() => evaluate(cdp, 'Boolean(window.__HANJSON_E2E_EDIT_MODAL__?.__editor)'), 'node edit ready');
+  assert.equal(await evaluate(cdp, `window.__HANJSON_E2E_EDIT_MODAL__.__editor.getValue()`), '"needle-last"');
+  await evaluate(cdp, `window.__HANJSON_E2E_EDIT_MODAL__.__editor.setValue('"edited"')`);
+  await clickButtonByText(cdp, '更新当前节点');
+  await waitFor(() => evaluate(cdp, `!document.querySelector('#json-edit-title')`), 'node edit save');
+  await ready();
+  await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-row'))`), 'tree rebuilt');
+  assert.notDeepEqual(await fingerprint('Raw'), before);
+  await clickButtonByText(cdp, '展开全部');
+  await waitFor(
+    () => evaluate(cdp, `document.querySelector('.json-tree-spacer')?.style.height === '198px'`),
+    'tree fully expanded'
+  );
+  assert.match(await evaluate(cdp, `document.querySelector('.json-tree-spacer').textContent`), /edited/);
+  await clickButtonByText(cdp, '折叠全部');
+  await waitFor(() => evaluate(cdp, `document.querySelectorAll('.json-tree-row').length === 1`), 'tree collapsed');
+
+  const duplicate = await saveManualJsonSample(
+    'tree-view-duplicate.json',
+    '{"status":1,"status":2,"array":[[],{},null]}'
+  );
+  await importSampleByE2eBridge(cdp, duplicate);
+  await ready();
+  await waitFor(() => evaluate(cdp, `document.querySelectorAll('.json-tree-key').length === 4`), 'duplicate tree');
+  assert.equal(
+    await evaluate(
+      cdp,
+      `Array.from(document.querySelectorAll('.json-tree-key')).filter(el => el.textContent === 'status').length`
+    ),
+    2
+  );
+  await selectRow(3);
+  assert.equal(
+    await evaluate(cdp, `document.querySelector('.json-tree-detail-table td:last-child pre')?.textContent`),
+    '2'
+  );
+  await view('text');
+
+  // A business-shaped, deeply nested sample for reviewing branch guides and density.
+  const branchSample = JSON.stringify({
+    resultCode: '0',
+    resultObject: {
+      packageList: [
+        {
+          type: 'STANDARD',
+          quantity: 600,
+          contractList: Array.from({ length: 19 }, (_, i) => ({
+            type: 'SERVICE',
+            attributes: [],
+            rules: [
+              {
+                ruleId: 1000 + i,
+                description: 'Demo rule',
+                enabled: true,
+                limit: 500,
+                createdAt: '2026-12-21 09:30:00',
+              },
+            ],
+            description: `Example service agreement ${i + 1}`,
+            contractId: 10000 + i,
+            status: 'ACTIVE',
+            region: 100000,
+          })),
+          createdAt: '2026-12-21 09:30:00',
+          createdBy: 9007199254740993n.toString(),
+          enabled: true,
+          status: 'ACTIVE',
+        },
+      ],
+    },
+    traceId: 'demo-trace-001',
+  });
+  const branchFile = await saveManualJsonSample('tree-view-business-demo.json', branchSample);
+  await importSampleByE2eBridge(cdp, branchFile);
+  await ready();
+  await view('tree');
+  for (const id of [3, 4, 5, 8, 9, 12, 13]) await expandRow(id);
+  assert.equal(await evaluate(cdp, `getComputedStyle(document.querySelector('.json-tree-row')).height`), '18px');
+  assert.equal(
+    await evaluate(
+      cdp,
+      `document.querySelector('.json-tree-row[data-tree-id="14"] .json-tree-branches path').getAttribute('d').includes('V18')`
+    ),
+    true
+  );
+  await selectRow(14);
+  const sideLayout = () =>
+    evaluate(
+      cdp,
+      `(() => {
+    const list = document.querySelector('.json-tree-list').getBoundingClientRect();
+    const details = document.querySelector('.json-tree-details')?.getBoundingClientRect();
+    return { treeHeight: list.height, treeWidth: list.width, treeRight: list.right, detailHeight: details?.height, detailLeft: details?.left, detailWidth: details?.width };
+  })()`
+    );
+  const initialLayout = await sideLayout();
+  assert.ok(initialLayout.detailLeft >= initialLayout.treeRight);
+  assert.equal(initialLayout.treeHeight, initialLayout.detailHeight);
+  assert.deepEqual(
+    await evaluate(
+      cdp,
+      `Array.from(document.querySelectorAll('.json-tree-detail-table th')).map(el => el.textContent)`
+    ),
+    ['Key', 'Value']
+  );
+  const divider = await evaluate(
+    cdp,
+    `(() => { const rect = document.querySelector('.json-tree-detail-divider').getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + 35 }; })()`
+  );
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+    ...divider,
+  });
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    button: 'left',
+    buttons: 1,
+    x: divider.x - 35,
+    y: divider.y,
+  });
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    button: 'left',
+    buttons: 0,
+    x: divider.x - 35,
+    y: divider.y,
+  });
+  await waitFor(async () => (await sideLayout()).detailWidth >= initialLayout.detailWidth + 30, 'detail divider drag');
+  await clickSelector(cdp, '.json-tree-detail-header button');
+  await waitFor(() => evaluate(cdp, `!document.querySelector('.json-tree-details')`), 'details hidden');
+  const hiddenLayout = await sideLayout();
+  assert.equal(hiddenLayout.treeHeight, initialLayout.treeHeight);
+  assert.ok(hiddenLayout.treeWidth > initialLayout.treeWidth);
+  await clickSelector(cdp, '.json-tree-details-open');
+  await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-details'))`), 'details reopened');
+  assert.match(await details(), /1000/);
+  await cdp.send('Emulation.setDeviceMetricsOverride', {
+    width: 520,
+    height: 650,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await waitFor(
+    () =>
+      evaluate(
+        cdp,
+        `!document.querySelector('.json-tree-details') && Boolean(document.querySelector('.json-tree-details-open'))`
+      ),
+    'compact window hides detail sidebar'
+  );
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await waitFor(
+    () => evaluate(cdp, `Boolean(document.querySelector('.json-tree-details'))`),
+    'sidebar restored at desktop width'
+  );
+  console.log('Tree details: two columns, full-height layout, pointer resize, hide/show and narrow window passed');
+  await selectRow(8);
+  assert.match(await details(), /Array \(19 个元素\)/);
+  assert.equal(await evaluate(cdp, `Boolean(document.querySelector('.json-tree-full-value'))`), false);
+  if (process.env.HANJSON_TREE_SCREENSHOT) {
+    const screenshot = await captureElectronScreenshot(cdp);
+    await writeFile(process.env.HANJSON_TREE_SCREENSHOT, Buffer.from(screenshot.data, 'base64'));
+  }
+  await clickButtonByText(cdp, '查看完整值');
+  assert.match(await evaluate(cdp, `document.querySelector('.json-tree-full-value pre').textContent`), /Demo rule/);
+  await clickButtonByText(cdp, '收起完整值');
+  await selectRow(11);
+  assert.equal(
+    await evaluate(cdp, `document.querySelector('.json-tree-detail-table td:last-child').textContent`),
+    '[]'
+  );
+  assert.equal(await evaluate(cdp, `Boolean(document.querySelector('.json-tree-full-value-trigger'))`), false);
+  await view('text');
+
+  for (const size of [2, 20, 40]) {
+    const source =
+      size === 40
+        ? createSampleJson(size * 1024 * 1024)
+        : await readFile(path.resolve(`json/sample-${size}mb.json`), 'utf8').catch(() =>
+            createSampleJson(size * 1024 * 1024)
+          );
+    const largeFile = await saveManualJsonSample(`tree-view-${size}mb.json`, source);
+    await importSampleByE2eBridge(cdp, largeFile);
+    await ready();
+    const raw = await fingerprint('Raw');
+    const formatted = await fingerprint('Formatted');
+    const start = performance.now();
+    await view('tree');
+    const readyMs = performance.now() - start;
+    const summaryStart = performance.now();
+    await selectRow(1);
+    await waitFor(async () => (await details())?.includes('Array ('), 'large root array summary');
+    assert.equal(await evaluate(cdp, `Boolean(document.querySelector('.json-tree-full-value'))`), false);
+    assert.ok((await details()).length < 1000, 'large root selected without expanding its full content');
+    const summaryReadyMs = performance.now() - summaryStart;
+    await clickButtonByText(cdp, '查看完整值');
+    assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-full-value pre').textContent.length`), 8000);
+    await clickButtonByText(cdp, '最后一段');
+    assert.match(await evaluate(cdp, `document.querySelector('.json-tree-full-value pre').textContent`), /\]$/);
+    if (size === 2) {
+      const priorClipboard = await evaluate(cdp, 'window.electronAPI.readClipboardText()');
+      try {
+        await clickButtonByText(cdp, '复制完整值');
+        await waitFor(
+          () =>
+            evaluate(
+              cdp,
+              `document.querySelector('.json-tree-detail-actions [role="status"]')?.textContent === '完整值已复制'`
+            ),
+          'full array copied'
+        );
+        const copied = await evaluate(
+          cdp,
+          `window.electronAPI.readClipboardText().then(text => {
+          let hash = 2166136261, lineBreaks = 0;
+          for (let i = 0; i < text.length; i++) { hash = Math.imul(hash ^ text.charCodeAt(i), 16777619) >>> 0; if (text.charCodeAt(i) === 10) lineBreaks++; }
+          return { hash, length: text.length, lineBreaks };
+        })`
+        );
+        assert.deepEqual(copied, formatted, 'copy contains the entire array even while viewing its last section');
+      } finally {
+        await evaluate(cdp, `window.electronAPI.writeClipboardText(${JSON.stringify(priorClipboard)})`);
+      }
+    }
+    await clickButtonByText(cdp, '收起完整值');
+    assert.equal(await evaluate(cdp, `Boolean(document.querySelector('.json-tree-full-value'))`), false);
+    await clickButtonByText(cdp, '展开全部');
+    await waitFor(
+      () => evaluate(cdp, `parseFloat(document.querySelector('.json-tree-spacer')?.style.height) > 10000`),
+      'large expanded'
+    );
+    await evaluate(
+      cdp,
+      `(() => { const el = document.querySelector('.json-tree-list'); el.scrollTop = el.scrollHeight; })()`
+    );
+    await waitFor(
+      () =>
+        evaluate(
+          cdp,
+          `document.querySelector('.json-tree-list').scrollTop > 10000 && document.querySelector('.json-tree-row:last-child')?.dataset.treeId === document.querySelector('.json-tree-spacer')?.dataset.nodeCount`
+        ),
+      'scroll near end'
+    );
+    const rendered = await evaluate(cdp, `document.querySelectorAll('.json-tree-row').length`);
+    const nodeCount = await evaluate(cdp, `Number(document.querySelector('.json-tree-spacer').dataset.nodeCount)`);
+    assert.ok(rendered < 150, `too many rendered nodes: ${rendered}`);
+    const memory = await readElectronMemorySnapshot(cdp);
+    await clickButtonByText(cdp, '折叠全部');
+    await waitFor(() => evaluate(cdp, `document.querySelectorAll('.json-tree-row').length === 1`), 'large collapsed');
+    if (size === 20 || size === 40) {
+      const lastRecord = JSON.parse(source).at(-1);
+      await clickSelector(cdp, '.json-tree-search-trigger');
+      await waitFor(
+        () => evaluate(cdp, `Boolean(document.querySelector('.json-tree-find input'))`),
+        'large search open'
+      );
+      await insertText(cdp, lastRecord.nested.requestId);
+      await waitFor(async () => (await details())?.includes(lastRecord.nested.requestId), 'large search reaches tail');
+      await pressShortcut(cdp, 'Escape', 'Escape', 0);
+    }
+    await view('text');
+    assert.deepEqual(await fingerprint('Raw'), raw);
+    assert.deepEqual(await fingerprint('Formatted'), formatted);
+    console.log(
+      JSON.stringify({
+        sizeMb: size,
+        treeReadyMs: Math.round(readyMs),
+        summaryReadyMs: Math.round(summaryReadyMs),
+        nodeCount,
+        renderedRows: rendered,
+        workingSetMb: Math.round(memory.totalWorkingSetMb),
+        exactText: true,
+      })
+    );
+  }
+  console.log('Tree view E2E passed');
+} catch (error) {
+  if (cdp) await collectFailureArtifacts({ cdp, stderr: app.getStderr() }).catch(() => {});
+  throw error;
+} finally {
+  cdp?.close();
+  app.child.kill('SIGTERM');
+}

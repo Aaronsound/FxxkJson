@@ -21,6 +21,8 @@ import { getMonacoSearchBatch } from '../utils/jsonEditorInteractions';
 import type { createMonacoSearchCache } from '../utils/monacoSearchCache';
 
 interface UseJsonToolSearchEffectsArgs {
+  isTreeView?: boolean;
+  treeViewerRef?: RefObject<LargeJsonReadonlyViewerHandle | null>;
   activeDocumentMeta: TabDocumentMeta;
   activeLargeViewerData: unknown;
   activeTab: Tab | undefined;
@@ -66,6 +68,8 @@ interface UseJsonToolSearchEffectsArgs {
 }
 
 export function useJsonToolSearchEffects({
+  isTreeView = false,
+  treeViewerRef,
   activeDocumentMeta,
   activeLargeViewerData,
   activeTab,
@@ -136,7 +140,7 @@ export function useJsonToolSearchEffects({
   useEffect(() => {
     void activeDocumentMeta.formattedRevision;
     void activeLargeViewerData;
-    if (!activeTab || !shouldUseDedicatedRightViewer) {
+    if (!activeTab || !shouldUseDedicatedRightViewer || isTreeView) {
       setLargeViewerMatches([]);
       setLargeViewerMatchCount(0);
       setRightSearchHasMore(false);
@@ -163,6 +167,7 @@ export function useJsonToolSearchEffects({
     return () => cancelWorkerSearch(activeTab.id, 'right');
   }, [
     activeDocumentMeta.formattedRevision,
+    isTreeView,
     activeLargeViewerData,
     activeTab,
     requestWorkerSearch,
@@ -229,7 +234,14 @@ export function useJsonToolSearchEffects({
     const editor = rightEditorRef.current;
     const model = editor?.getModel();
 
-    if (!editor || !model || !rightSearchTerm || shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer) {
+    if (
+      !editor ||
+      !model ||
+      !rightSearchTerm ||
+      shouldUseDedicatedRightViewer ||
+      isBuildingDedicatedRightViewer ||
+      isTreeView
+    ) {
       rightSearchCache.clear();
       setRightMatches([]);
       if (!shouldUseDedicatedRightViewer) {
@@ -256,6 +268,7 @@ export function useJsonToolSearchEffects({
     setIsRightSearchLoadingMore(false);
   }, [
     activeTabId,
+    isTreeView,
     activeDocumentMeta.formattedRevision,
     clearRightHighlights,
     isBuildingDedicatedRightViewer,
@@ -274,7 +287,7 @@ export function useJsonToolSearchEffects({
 
   useEffect(() => {
     const editor = rightEditorRef.current;
-    if (!editor || !rightSearchTerm || shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer) {
+    if (!editor || !rightSearchTerm || shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer || isTreeView) {
       decoratedSearch.current = null;
       return;
     }
@@ -318,6 +331,7 @@ export function useJsonToolSearchEffects({
     editor.setSelection(activeMatch);
   }, [
     isBuildingDedicatedRightViewer,
+    isTreeView,
     rightDecorationIdsRef,
     rightEditorRef,
     rightMatchIndex,
@@ -349,13 +363,17 @@ export function useJsonToolSearchEffects({
     setLargeViewerMatches([]);
     setLargeViewerMatchCount(0);
     clearRightHighlights();
-    if (shouldUseDedicatedRightViewer) {
+    if (isTreeView) {
+      treeViewerRef?.current?.focus();
+    } else if (shouldUseDedicatedRightViewer) {
       largeViewerRef.current?.focus();
     } else {
       rightEditorRef.current?.focus();
     }
   }, [
     clearRightHighlights,
+    isTreeView,
+    treeViewerRef,
     largeViewerRef,
     resetRightSearchState,
     rightEditorRef,

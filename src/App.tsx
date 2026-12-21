@@ -1,6 +1,8 @@
 import type { OnMount } from '@monaco-editor/react';
 import type React from 'react';
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { LargeJsonReadonlyViewerHandle } from './components/LargeJsonReadonlyViewer';
+import { formatJsonPath } from './utils/jsonPath';
 import JsonToolAppView from './components/JsonToolAppView';
 import { createJsonToolWorkspaceProps } from './hooks/createJsonToolWorkspaceProps';
 import { useActiveJsonTabState } from './hooks/useActiveJsonTabState';
@@ -47,6 +49,8 @@ import './App.css';
 import { useJsonErrorNavigation } from './hooks/useJsonErrorNavigation';
 
 const App: React.FC = () => {
+  const [rightViewMode, setRightViewMode] = useState<'text' | 'tree'>('text');
+  const treeViewerRef = useRef<LargeJsonReadonlyViewerHandle | null>(null);
   const {
     activeTabId,
     warningsByTab,
@@ -275,7 +279,9 @@ const App: React.FC = () => {
     shouldUseDedicatedRightViewer
   );
   const canControlRightPaneFolding = Boolean(
-    formattedValue && !isBuildingDedicatedRightViewer && (canUseRightPaneFolding || shouldUseDedicatedRightViewer)
+    formattedValue &&
+      (rightViewMode === 'tree' ||
+        (!isBuildingDedicatedRightViewer && (canUseRightPaneFolding || shouldUseDedicatedRightViewer)))
   );
   const activeRightMatchCount = shouldUseDedicatedRightViewer ? largeViewerMatchCount : rightMatches.length;
   const {
@@ -495,6 +501,8 @@ const App: React.FC = () => {
   });
 
   const { closeLeftFind, closeRightFind, openLeftFind, openRightFind } = useJsonToolSearchEffects({
+    isTreeView: rightViewMode === 'tree',
+    treeViewerRef,
     cancelWorkerSearch,
     rightMatches,
     rightSearchCache,
@@ -735,6 +743,31 @@ const App: React.FC = () => {
   }
 
   const workspaceProps = createJsonToolWorkspaceProps({
+    rightViewMode,
+    treeViewerRef,
+    treeDocumentKey: `${activeTab.id}:${activeDocumentMeta.formattedRevision}`,
+    onRightViewModeChange: (mode) => {
+      if (mode === rightViewMode) return;
+      if (rightEditorRef.current) rightViewStateByTabRef.current[activeTab.id] = rightEditorRef.current.saveViewState();
+      resetRightSearchState();
+      clearRightHighlights();
+      clearLeftHighlights();
+      setRightEditorContextMenu(null);
+      setRightNodeSelection(activeTab.id, null);
+      setLocateFeedback(activeTab.id, null);
+      setRightViewMode(mode);
+    },
+    onSelectTreeNode: (offset, end, path) => {
+      if (!isLargeFileMode || isLargeFileLocateEnabled) requestWorkerLocate(activeTab.id, offset);
+      else
+        setRightNodeSelection(activeTab.id, {
+          path,
+          pathText: formatJsonPath(path),
+          startOffset: offset,
+          endOffset: end,
+          updatedAt: Date.now(),
+        });
+    },
     duplicateWarning:
       warningsByTab[activeTabId]?.rawRevision === activeDocumentMeta.rawRevision && !currentError
         ? warningsByTab[activeTabId]

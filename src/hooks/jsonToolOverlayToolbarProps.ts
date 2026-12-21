@@ -136,6 +136,10 @@ export function createJsonToolToolbarProps(input: JsonToolWorkspaceInput) {
     onOpenDiagnosticsLog: handleOpenDiagnosticsLog,
     onOpenAbout: handleOpenAbout,
     onFoldAll: () => {
+      if (input.rightViewMode === 'tree') {
+        input.treeViewerRef?.current?.foldAll();
+        return;
+      }
       if (shouldUseDedicatedRightViewer) {
         largeViewerRef.current?.foldAll();
         return;
@@ -143,6 +147,10 @@ export function createJsonToolToolbarProps(input: JsonToolWorkspaceInput) {
       input.rightEditorRef.current?.getAction('editor.foldAll')?.run();
     },
     onUnfoldAll: () => {
+      if (input.rightViewMode === 'tree') {
+        input.treeViewerRef?.current?.unfoldAll();
+        return;
+      }
       if (shouldUseDedicatedRightViewer) {
         largeViewerRef.current?.unfoldAll();
         return;

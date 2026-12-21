@@ -1,0 +1,783 @@
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { JsonSearchOptions, JsonEditPath } from '../types/jsonTool';
+import type { I18nKey } from '../utils/i18n';
+import { writeTextToClipboard } from '../utils/clipboard';
+import { formatJsonPath } from '../utils/jsonPath';
+import { getViewportContextMenuPosition } from '../utils/contextMenuPosition';
+import {
+  buildTreeVisibleIds,
+  findTreeNodeAtOffset,
+  findTreeVisibleRow,
+  isTreeNodeExpanded,
+  readTreeNode,
+  treeBranchGuides,
+  treeNodeKey,
+  treeNodePath,
+  type JsonTreeIndex,
+  type TreeFoldState,
+} from '../utils/jsonTreeIndex';
+import { useLargeJsonViewport } from '../hooks/useLargeJsonViewport';
+import { useLargeJsonContextMenu } from '../hooks/useLargeJsonContextMenu';
+import type { TreeWorkerRequest } from '../workers/jsonTree.worker';
+import LargeJsonContextMenu from './LargeJsonContextMenu';
+import type { LargeJsonReadonlyViewerHandle } from './LargeJsonReadonlyViewer';
+import PaneFindWidget from './PaneFindWidget';
+
+const ROW_HEIGHT = 18;
+const INDENT_WIDTH = 18;
+const MAX_INDENT_DEPTH = 80;
+const MAX_SCROLL_HEIGHT = 16_000_000;
+const PREVIEW_LENGTH = 8000;
+const DEFAULT_FOLD: TreeFoldState = { expandedByDefault: false, exceptions: new Set([1]) };
+
+interface Props {
+  text: string;
+  isDarkMode: boolean;
+  isFindOpen: boolean;
+  searchTerm: string;
+  searchOptions: JsonSearchOptions;
+  onSearchTermChange: (value: string) => void;
+  onSearchOptionsChange: (value: JsonSearchOptions) => void;
+  onCloseFind: () => void;
+  onSelect: (offset: number, end: number, path: JsonEditPath) => void;
+  onEditValue: (offset: number) => void;
+  onDeleteValue: (offset: number) => void;
+  onRenameKey: (offset: number) => void;
+  onUnescapeValue: (offset: number) => void;
+  t: (key: I18nKey, params?: Record<string, string | number>) => string;
+}
+
+type BuildResponse = { type: 'built'; index: JsonTreeIndex } | { type: 'error' };
+type SearchResponse = { type: 'search-result'; requestId: number; offsets: number[]; hasMore: boolean; next: number };
+type CopyResponse =
+  | { type: 'copy-result'; value: string; requestId: number }
+  | { type: 'copy-error'; requestId: number };
+
+const JsonTreeView = forwardRef<LargeJsonReadonlyViewerHandle, Props>(function JsonTreeView(props, ref) {
+  const { text, searchTerm, searchOptions, isDarkMode, t } = props;
+  const [index, setIndex] = useState<JsonTreeIndex | null>(null);
+  const [error, setError] = useState(false);
+  const [fold, setFold] = useState(DEFAULT_FOLD);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [pendingReveal, setPendingReveal] = useState<number | null>(null);
+  const [part, setPart] = useState(0);
+  const [fullValueNode, setFullValueNode] = useState<number | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [detailsWidth, setDetailsWidth] = useState<number | null>(null);
+  const [workspaceWidth, setWorkspaceWidth] = useState(0);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const resizeStart = useRef<{ x: number; width: number } | null>(null);
+  const detailsRef = useRef<HTMLElement>(null);
+  const [copyStatus, setCopyStatus] = useState<I18nKey | ''>('');
+  const [matches, setMatches] = useState<number[]>([]);
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingSearch, setLoadingSearch] = useState(false);
+  const nextOffset = useRef(0);
+  const searchId = useRef(0);
+  const copyId = useRef(0);
+  const worker = useRef<Worker | null>(null);
+  const onSelectRef = useRef(props.onSelect);
+  useLayoutEffect(() => {
+    onSelectRef.current = props.onSelect;
+  }, [props.onSelect]);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const { scrollTop, viewportHeight, queueScrollTopUpdate } = useLargeJsonViewport({ containerRef });
+  const { contextMenu, setContextMenu, closeContextMenu } = useLargeJsonContextMenu({ searchTerm });
+
+  useLayoutEffect(() => {
+    const element = workspaceRef.current;
+    if (!element) return;
+    const syncWidth = () => setWorkspaceWidth(element.clientWidth);
+    syncWidth();
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!text) return;
+    let current: Worker;
+    try {
+      current = new Worker(new URL('../workers/jsonTree.worker.ts', import.meta.url), { type: 'module' });
+    } catch {
+      setError(true);
+      return;
+    }
+    worker.current = current;
+    current.onmessage = (event: MessageEvent<BuildResponse | SearchResponse | CopyResponse>) => {
+      if (worker.current !== current) return;
+      const result = event.data;
+      if (result.type === 'built') setIndex(result.index);
+      else if (result.type === 'error') setError(true);
+      else if (result.type === 'copy-result' || result.type === 'copy-error') {
+        if (result.requestId !== copyId.current) return;
+        if (result.type === 'copy-error') setCopyStatus('tree.copyFailed');
+        else
+          void writeTextToClipboard(result.value)
+            .then(() => {
+              if (worker.current === current) setCopyStatus('compare.copied');
+            })
+            .catch(() => {
+              if (worker.current === current) setCopyStatus('tree.copyFailed');
+            });
+      } else if (result.requestId === searchId.current) {
+        setMatches((previous) => [...previous, ...result.offsets]);
+        nextOffset.current = result.next;
+        setHasMore(result.hasMore);
+        setLoadingSearch(false);
+      }
+    };
+    current.onerror = (event) => {
+      event.preventDefault();
+      setError(true);
+      setLoadingSearch(false);
+    };
+    current.onmessageerror = () => setError(true);
+    current.postMessage({ type: 'build', text } satisfies TreeWorkerRequest);
+    return () => {
+      worker.current = null;
+      current.terminate();
+    };
+  }, [text]);
+
+  const sendSearch = (query: string, start: number) => {
+    worker.current?.postMessage({
+      type: 'search',
+      requestId: ++searchId.current,
+      query,
+      options: searchOptions,
+      start,
+    } satisfies TreeWorkerRequest);
+  };
+
+  useEffect(() => {
+    setMatches([]);
+    setMatchIndex(0);
+    setHasMore(false);
+    nextOffset.current = 0;
+    const query = props.isFindOpen ? searchTerm : '';
+    if (!index || !worker.current || error) return;
+    const requestId = ++searchId.current;
+    setLoadingSearch(Boolean(query));
+    const timer = window.setTimeout(
+      () => {
+        worker.current?.postMessage({
+          type: 'search',
+          requestId,
+          query,
+          options: searchOptions,
+          start: 0,
+        } satisfies TreeWorkerRequest);
+      },
+      query ? 120 : 0
+    );
+    return () => {
+      window.clearTimeout(timer);
+      searchId.current += 1;
+    };
+  }, [index, searchTerm, searchOptions, props.isFindOpen, error]);
+
+  const rows = useMemo(() => (index ? buildTreeVisibleIds(index, fold) : null), [index, fold]);
+  const count = rows?.length ?? index?.count ?? 0;
+  const logicalHeight = count * ROW_HEIGHT;
+  const scrollHeight = Math.min(logicalHeight, MAX_SCROLL_HEIGHT);
+  const height = viewportHeight || 360;
+  const scale = Math.max(1, (logicalHeight - height) / Math.max(1, scrollHeight - height));
+  const logicalTop = Math.min(scrollTop * scale, Math.max(0, logicalHeight - height));
+  const first = Math.max(0, Math.floor(logicalTop / ROW_HEIGHT) - 6);
+  const last = Math.min(count, Math.ceil((logicalTop + height) / ROW_HEIGHT) + 6);
+  const selectedRow = selected === null ? -1 : findTreeVisibleRow(rows, selected);
+  const idAt = (row: number) => (rows ? rows[row] : row + 1);
+
+  const reveal = useCallback(
+    (offset: number) => {
+      if (!index) return;
+      const id = findTreeNodeAtOffset(index, offset);
+      setFold((state) => {
+        const exceptions = new Set(state.exceptions);
+        let parent = readTreeNode(index, id).parent;
+        while (parent) {
+          if (state.expandedByDefault) exceptions.delete(parent);
+          else exceptions.add(parent);
+          parent = readTreeNode(index, parent).parent;
+        }
+        return { ...state, exceptions };
+      });
+      setSelected(id);
+      setPart(0);
+      setFullValueNode(null);
+      setCopyStatus('');
+      setPendingReveal(id);
+      const node = readTreeNode(index, id);
+      onSelectRef.current(node.value, node.end, treeNodePath(text, index, id));
+    },
+    [index, text]
+  );
+
+  useEffect(() => {
+    if (matches.length && props.isFindOpen) reveal(matches[matchIndex]);
+  }, [matches, matchIndex, reveal, props.isFindOpen]);
+
+  useLayoutEffect(() => {
+    if (pendingReveal === null || !containerRef.current) return;
+    const row = findTreeVisibleRow(rows, pendingReveal);
+    if (row < 0) return;
+    const top = Math.max(0, (row * ROW_HEIGHT - height / 2 + ROW_HEIGHT / 2) / scale);
+    containerRef.current.scrollTop = top;
+    queueScrollTopUpdate(containerRef.current.scrollTop);
+    setPendingReveal(null);
+  }, [pendingReveal, rows, scale, height, queueScrollTopUpdate]);
+
+  const changeFold = (all: boolean) => {
+    setFold({ expandedByDefault: all, exceptions: new Set() });
+    setSelected(null);
+    setFullValueNode(null);
+    if (containerRef.current) containerRef.current.scrollTop = 0;
+    queueScrollTopUpdate(0);
+  };
+  useImperativeHandle(ref, () => ({
+    foldAll: () => changeFold(false),
+    unfoldAll: () => changeFold(true),
+    focus: () => containerRef.current?.focus(),
+    revealOffset: reveal,
+  }));
+
+  const toggle = (id: number) => {
+    if (!index) return;
+    setFold((state) => {
+      const exceptions = new Set(state.exceptions);
+      if (exceptions.has(id)) exceptions.delete(id);
+      else exceptions.add(id);
+      return { ...state, exceptions };
+    });
+    if (selected !== null && selected > id && selected < readTreeNode(index, id).next && isTreeNodeExpanded(fold, id)) {
+      setSelected(id);
+      setPart(0);
+      setFullValueNode(null);
+    }
+  };
+
+  const select = (id: number) => {
+    if (!index) return;
+    const node = readTreeNode(index, id);
+    setSelected(id);
+    setPart(0);
+    setFullValueNode(null);
+    setCopyStatus('');
+    props.onSelect(node.value, node.end, treeNodePath(text, index, id));
+  };
+
+  const copyNode = async (id: number, mode: 'key' | 'path' | 'value' | 'compact' | 'formatted') => {
+    if (!index) return;
+    const node = readTreeNode(index, id);
+    try {
+      if (mode === 'compact' || mode === 'formatted' || mode === 'value') {
+        if (!worker.current) throw new Error('Tree worker unavailable');
+        worker.current.postMessage({
+          type: 'copy',
+          requestId: ++copyId.current,
+          start: node.value,
+          end: node.end,
+          mode,
+        } satisfies TreeWorkerRequest);
+        return;
+      }
+      const value =
+        mode === 'path' ? formatJsonPath(treeNodePath(text, index, id)) : String(treeNodeKey(text, node) ?? '$');
+      await writeTextToClipboard(value);
+      setCopyStatus('compare.copied');
+    } catch {
+      setCopyStatus('tree.copyFailed');
+    }
+  };
+
+  const selectedNode = index && selected !== null ? readTreeNode(index, selected) : null;
+  const selectedKey = selectedNode ? treeNodeKey(text, selectedNode) : null;
+  const selectedKind = selectedNode ? text[selectedNode.value] : '';
+  const isSelectedContainer = selectedKind === '{' || selectedKind === '[';
+  const selectedLength = selectedNode ? selectedNode.end - selectedNode.value : 0;
+  const hasFullValue = Boolean(
+    selectedNode && (isSelectedContainer ? selectedNode.children > 0 : selectedLength > 240)
+  );
+  const isFullValueOpen = selectedNode !== null && fullValueNode === selectedNode.id;
+  const summary = selectedNode
+    ? isSelectedContainer
+      ? selectedNode.children
+        ? t(selectedKind === '[' ? 'tree.arraySummary' : 'tree.objectSummary', { count: selectedNode.children })
+        : selectedKind === '['
+          ? '[]'
+          : '{}'
+      : text.slice(selectedNode.value, Math.min(selectedNode.end, selectedNode.value + 240)) +
+        (selectedLength > 240 ? '…' : '')
+    : '';
+  const maxDetailsWidth = workspaceWidth ? Math.max(0, Math.min(560, workspaceWidth - 185)) : 560;
+  const preferredDetailsWidth =
+    detailsWidth ?? (workspaceWidth ? Math.max(170, Math.min(230, Math.round(workspaceWidth * 0.22))) : 230);
+  const actualDetailsWidth = Math.min(maxDetailsWidth, preferredDetailsWidth);
+  const clampDetailsWidth = (width: number) => Math.max(140, Math.min(maxDetailsWidth, Math.round(width)));
+  const showDetails = detailsOpen && (!workspaceWidth || workspaceWidth >= 325);
+  const moveMatch = (direction: number) => {
+    if (matches.length) setMatchIndex((current) => (current + direction + matches.length) % matches.length);
+  };
+
+  return (
+    <div className={`json-tree-view ${isDarkMode ? 'dark' : ''} ${props.isFindOpen ? 'tree-find-open' : ''}`}>
+      {props.isFindOpen && (
+        <div className="json-tree-find">
+          <PaneFindWidget
+            value={searchTerm}
+            currentIndex={matches.length ? matchIndex + 1 : 0}
+            matchCount={matches.length}
+            hasMore={hasMore}
+            isLoadingMore={loadingSearch}
+            isDarkMode={isDarkMode}
+            placeholder={t('tree.search')}
+            searchOptions={searchOptions}
+            onChange={props.onSearchTermChange}
+            onSearchOptionsChange={props.onSearchOptionsChange}
+            onLoadMore={() => {
+              if (!loadingSearch && hasMore) {
+                setLoadingSearch(true);
+                sendSearch(searchTerm, nextOffset.current);
+              }
+            }}
+            onPrev={() => moveMatch(-1)}
+            onNext={() => moveMatch(1)}
+            onClose={props.onCloseFind}
+            t={t}
+          />
+        </div>
+      )}
+      <div className="json-tree-workspace" ref={workspaceRef}>
+        <div
+          className="json-tree-list"
+          ref={containerRef}
+          role="tree"
+          aria-label={t('tree.title')}
+          aria-activedescendant={selectedRow >= first && selectedRow < last ? `json-tree-node-${selected}` : undefined}
+          aria-busy={!index && Boolean(text) && !error}
+          tabIndex={0}
+          onScroll={(event) => queueScrollTopUpdate(event.currentTarget.scrollTop)}
+          onKeyDown={(event) => {
+            if (
+              !index ||
+              !count ||
+              !['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' '].includes(event.key)
+            )
+              return;
+            if (event.target !== event.currentTarget && event.target instanceof HTMLButtonElement) return;
+            event.preventDefault();
+            const current = selected ?? idAt(first);
+            const node = readTreeNode(index, current);
+            if (event.key === 'Enter' || event.key === ' ') {
+              if (node.children) toggle(current);
+              return;
+            }
+            if (event.key === 'ArrowRight' && node.children && !isTreeNodeExpanded(fold, current)) {
+              toggle(current);
+              return;
+            }
+            if (event.key === 'ArrowLeft' && node.children && isTreeNodeExpanded(fold, current)) {
+              toggle(current);
+              return;
+            }
+            let row = Math.max(0, findTreeVisibleRow(rows, current));
+            if (event.key === 'ArrowDown') row = Math.min(count - 1, row + 1);
+            else if (event.key === 'ArrowUp') row = Math.max(0, row - 1);
+            else if (event.key === 'Home') row = 0;
+            else if (event.key === 'End') row = count - 1;
+            else if (event.key === 'ArrowLeft' && node.parent) row = findTreeVisibleRow(rows, node.parent);
+            else if (event.key === 'ArrowRight' && node.children) row = Math.min(count - 1, row + 1);
+            const id = idAt(Math.max(0, row));
+            select(id);
+            setPendingReveal(id);
+          }}
+        >
+          {error ? (
+            <div className="json-tree-message" role="alert">
+              {t('tree.failed')}
+            </div>
+          ) : !index && text ? (
+            <div className="json-tree-message" role="status">
+              {t('tree.building')}
+            </div>
+          ) : null}
+          {index && (
+            <div className="json-tree-spacer" data-node-count={index.count} style={{ height: scrollHeight }}>
+              {Array.from({ length: Math.max(0, last - first) }, (_, number) => {
+                const row = first + number;
+                const node = readTreeNode(index, idAt(row));
+                const key = treeNodeKey(text, node);
+                const code = text[node.value];
+                const container = code === '{' || code === '[';
+                const expanded = isTreeNodeExpanded(fold, node.id);
+                const countLabel = container
+                  ? t(code === '{' ? 'tree.fields' : 'tree.items', { count: node.children })
+                  : '';
+                const value = container
+                  ? ''
+                  : text.slice(node.value, Math.min(node.value + 600, node.end)) +
+                    (node.end - node.value > 600 ? '…' : '');
+                const depth = Math.min(node.depth, MAX_INDENT_DEPTH);
+                const { continuing, last: lastSibling } = treeBranchGuides(index, node.id, MAX_INDENT_DEPTH);
+                const branchX = depth * INDENT_WIDTH + 9;
+                const branchPath =
+                  continuing.map((level) => `M${level * INDENT_WIDTH + 9} 0V${ROW_HEIGHT}`).join(' ') +
+                  (depth
+                    ? ` M${branchX} 0V${lastSibling ? ROW_HEIGHT / 2 : ROW_HEIGHT} M${branchX} ${ROW_HEIGHT / 2}H${branchX + 12}`
+                    : '') +
+                  (node.children && expanded && depth < MAX_INDENT_DEPTH
+                    ? ` M${branchX + INDENT_WIDTH} ${ROW_HEIGHT / 2}V${ROW_HEIGHT}`
+                    : '');
+                const kind =
+                  code === '{'
+                    ? 'object'
+                    : code === '['
+                      ? 'array'
+                      : code === '"'
+                        ? 'string'
+                        : code === 'n'
+                          ? 'null'
+                          : code === 't' || code === 'f'
+                            ? 'boolean'
+                            : 'number';
+                return (
+                  <div
+                    key={node.id}
+                    role="treeitem"
+                    id={`json-tree-node-${node.id}`}
+                    aria-level={node.depth + 1}
+                    aria-selected={selected === node.id}
+                    aria-expanded={node.children ? expanded : undefined}
+                    aria-label={container ? `${key ?? 'JSON'} · ${countLabel}` : undefined}
+                    data-tree-id={node.id}
+                    data-node-kind={kind}
+                    className={`json-tree-row ${selected === node.id ? 'selected' : ''}`}
+                    style={{
+                      top: scrollTop + row * ROW_HEIGHT - logicalTop,
+                      paddingInlineStart: depth * INDENT_WIDTH,
+                    }}
+                    onClick={() => {
+                      containerRef.current?.focus({ preventScroll: true });
+                      select(node.id);
+                    }}
+                    onDoubleClick={() => {
+                      if (node.children) toggle(node.id);
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      select(node.id);
+                      const position = getViewportContextMenuPosition(event.clientX, event.clientY, 11);
+                      setContextMenu({
+                        ...position,
+                        offset: node.id,
+                        foldLine: node.children ? node.id : null,
+                        parentFoldLine: node.parent || null,
+                      });
+                    }}
+                  >
+                    <svg
+                      className="json-tree-branches"
+                      width={branchX + INDENT_WIDTH + 1}
+                      height={ROW_HEIGHT}
+                      aria-hidden="true"
+                    >
+                      <path d={branchPath} fill="none" stroke="currentColor" strokeDasharray="1 2" />
+                    </svg>
+                    {node.children ? (
+                      <button
+                        type="button"
+                        className="json-tree-toggle"
+                        aria-expanded={expanded}
+                        aria-label={t(expanded ? 'context.collapseCurrentFold' : 'context.expandCurrentFold')}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggle(node.id);
+                        }}
+                      >
+                        <span aria-hidden="true">{expanded ? '−' : '+'}</span>
+                      </button>
+                    ) : (
+                      <span className="json-tree-leaf" />
+                    )}
+                    <span className="json-tree-node-label">
+                      <svg
+                        className={`json-tree-icon ${kind}`}
+                        width="14"
+                        height="14"
+                        viewBox="0 0 14 14"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        {kind === 'object' ? (
+                          <>
+                            <path
+                              d="M7 1.2 12.4 4v6L7 12.8 1.6 10V4L7 1.2Z"
+                              fill="currentColor"
+                              fillOpacity=".17"
+                              stroke="currentColor"
+                            />
+                            <path d="M1.6 4 7 7l5.4-3M7 7v5.8" stroke="currentColor" />
+                          </>
+                        ) : kind === 'array' ? (
+                          <>
+                            <path
+                              d="M4.5 2H2v10h2.5M9.5 2H12v10H9.5"
+                              stroke="currentColor"
+                              strokeWidth="1.4"
+                              strokeLinecap="round"
+                            />
+                            <path d="M5.5 5h3M5.5 9h3" stroke="currentColor" strokeLinecap="round" />
+                          </>
+                        ) : (
+                          <path
+                            d="m7 2 4.5 5L7 12 2.5 7 7 2Z"
+                            fill="currentColor"
+                            fillOpacity=".25"
+                            stroke="currentColor"
+                          />
+                        )}
+                      </svg>
+                      <span className="json-tree-key">
+                        {key === null ? 'JSON' : typeof key === 'number' ? `[${key}]` : key || '""'}
+                      </span>
+                      {container ? (
+                        <span className={`json-tree-count ${expanded ? 'expanded' : ''}`} title={countLabel}>
+                          {!expanded || !node.children ? `(${node.children})` : ''}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="json-tree-separator">:</span>
+                          <span
+                            className={`json-tree-value ${kind === 'string' ? 'large-json-token-string' : 'large-json-token-literal'}`}
+                          >
+                            {value}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {showDetails ? (
+          <>
+            <div
+              className="json-tree-detail-divider"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t('tree.resizeDetails')}
+              aria-valuemin={140}
+              aria-valuemax={maxDetailsWidth}
+              aria-valuenow={actualDetailsWidth}
+              tabIndex={0}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return;
+                event.preventDefault();
+                resizeStart.current = {
+                  x: event.clientX,
+                  width: detailsRef.current?.offsetWidth || actualDetailsWidth,
+                };
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={(event) => {
+                if (resizeStart.current)
+                  setDetailsWidth(clampDetailsWidth(resizeStart.current.width + resizeStart.current.x - event.clientX));
+              }}
+              onLostPointerCapture={() => {
+                resizeStart.current = null;
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                setDetailsWidth(clampDetailsWidth(actualDetailsWidth + (event.key === 'ArrowLeft' ? 20 : -20)));
+              }}
+            />
+            <section
+              ref={detailsRef}
+              className="json-tree-details"
+              aria-label={t('tree.details')}
+              style={{ width: actualDetailsWidth }}
+            >
+              <div className="json-tree-detail-header">
+                <strong>{t('tree.details')}</strong>
+                <button
+                  type="button"
+                  onClick={() => setDetailsOpen(false)}
+                  aria-label={t('tree.hideDetails')}
+                  title={t('tree.hideDetails')}
+                >
+                  ×
+                </button>
+              </div>
+              <table className="json-tree-detail-table">
+                <colgroup>
+                  <col className="json-tree-detail-key-column" />
+                  <col />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th scope="col">Key</th>
+                    <th scope="col">Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedNode && (
+                    <tr>
+                      <td>
+                        <code>
+                          {selectedKey === null
+                            ? '$'
+                            : typeof selectedKey === 'number'
+                              ? `[${selectedKey}]`
+                              : selectedKey || '""'}
+                        </code>
+                      </td>
+                      <td>
+                        <pre
+                          className={
+                            isSelectedContainer && selectedNode.children ? 'json-tree-value-summary' : undefined
+                          }
+                          tabIndex={0}
+                        >
+                          {summary}
+                        </pre>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+              {selectedNode && index ? (
+                <div className="json-tree-detail-content">
+                  {hasFullValue && (
+                    <div className="json-tree-full-value-actions">
+                      <button
+                        type="button"
+                        className="json-tree-full-value-trigger"
+                        aria-expanded={isFullValueOpen}
+                        onClick={() => {
+                          setFullValueNode(isFullValueOpen ? null : selectedNode.id);
+                          setPart(0);
+                        }}
+                      >
+                        {t(isFullValueOpen ? 'tree.hideFullValue' : 'tree.showFullValue')}
+                      </button>
+                    </div>
+                  )}
+                  {isFullValueOpen && (
+                    <div className="json-tree-full-value">
+                      <pre tabIndex={0} aria-label={t('tree.fullValue')}>
+                        {text.slice(
+                          selectedNode.value + part,
+                          Math.min(selectedNode.end, selectedNode.value + part + PREVIEW_LENGTH)
+                        )}
+                      </pre>
+                      {selectedLength > PREVIEW_LENGTH && (
+                        <div className="json-tree-detail-actions json-tree-full-value-pages">
+                          <span>
+                            {t('compare.valueRange', {
+                              start: part + 1,
+                              end: Math.min(part + PREVIEW_LENGTH, selectedNode.end - selectedNode.value),
+                              total: selectedNode.end - selectedNode.value,
+                            })}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={!part}
+                            onClick={() => setPart(Math.max(0, part - PREVIEW_LENGTH))}
+                          >
+                            {t('compare.previousPart')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedNode.value + part + PREVIEW_LENGTH >= selectedNode.end}
+                            onClick={() => setPart(part + PREVIEW_LENGTH)}
+                          >
+                            {t('compare.nextPart')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={part + PREVIEW_LENGTH >= selectedLength}
+                            onClick={() => setPart(Math.floor((selectedLength - 1) / PREVIEW_LENGTH) * PREVIEW_LENGTH)}
+                          >
+                            {t('compare.lastPart')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className="json-tree-detail-path">
+                    <span>{t('pane.metaPath')}</span>
+                    <code>{formatJsonPath(treeNodePath(text, index, selectedNode.id))}</code>
+                  </div>
+                  <div className="json-tree-detail-actions">
+                    <button type="button" onClick={() => void copyNode(selectedNode.id, 'key')}>
+                      {t('context.copyKey')}
+                    </button>
+                    <button type="button" onClick={() => void copyNode(selectedNode.id, 'value')}>
+                      {t(hasFullValue ? 'compare.copyValue' : 'context.copyValue')}
+                    </button>
+                    <button type="button" onClick={() => void copyNode(selectedNode.id, 'path')}>
+                      {t('context.copyPath')}
+                    </button>
+                    <button type="button" onClick={() => props.onEditValue(selectedNode.value)}>
+                      {t('context.editValue')}
+                    </button>
+                    <span role="status">{copyStatus ? t(copyStatus) : ''}</span>
+                  </div>
+                </div>
+              ) : (
+                <p className="json-tree-detail-empty">{t('tree.selectNode')}</p>
+              )}
+            </section>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="json-tree-details-open"
+            onClick={() => setDetailsOpen(true)}
+            disabled={workspaceWidth > 0 && workspaceWidth < 325}
+            aria-label={t('tree.showDetails')}
+            title={t('tree.showDetails')}
+          >
+            ‹
+          </button>
+        )}
+      </div>
+      {index && contextMenu && (
+        <LargeJsonContextMenu
+          contextMenu={contextMenu}
+          isDarkMode={isDarkMode}
+          isCollapsed={!isTreeNodeExpanded(fold, contextMenu.foldLine ?? 0)}
+          isParentCollapsed={!isTreeNodeExpanded(fold, contextMenu.parentFoldLine ?? 0)}
+          onClose={closeContextMenu}
+          onToggleFold={toggle}
+          onCopyKey={(id) => copyNode(id, 'key')}
+          onCopyPath={(id) => copyNode(id, 'path')}
+          onCopyValue={(id) => copyNode(id, 'value')}
+          onCopyCompactJson={(id) => copyNode(id, 'compact')}
+          onCopyFormattedJson={(id) => copyNode(id, 'formatted')}
+          onEditValue={(id) => props.onEditValue(readTreeNode(index, id).value)}
+          onDeleteValue={(id) => props.onDeleteValue(readTreeNode(index, id).value)}
+          onRenameKey={(id) => props.onRenameKey(readTreeNode(index, id).value)}
+          onUnescapeValue={(id) => props.onUnescapeValue(readTreeNode(index, id).value)}
+          t={t}
+        />
+      )}
+    </div>
+  );
+});
+
+export default JsonTreeView;

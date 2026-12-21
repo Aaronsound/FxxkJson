@@ -94,6 +94,7 @@ jobs:
           xvfb-run --auto-servernum node scripts/e2e-electron-middle-error.mjs
           xvfb-run --auto-servernum node scripts/e2e-electron-lossless-save.mjs
           xvfb-run --auto-servernum node scripts/e2e-electron-compare-restore.mjs
+          xvfb-run --auto-servernum node scripts/e2e-electron-tree-view.mjs
 
       - name: Verify invalid JSON editing on macOS or Windows
         if: runner.os != 'Linux'
@@ -102,6 +103,7 @@ jobs:
           node scripts/e2e-electron-middle-error.mjs
           node scripts/e2e-electron-lossless-save.mjs
           node scripts/e2e-electron-compare-restore.mjs
+          node scripts/e2e-electron-tree-view.mjs
 
       - name: Upload failure diagnostics
         if: failure()

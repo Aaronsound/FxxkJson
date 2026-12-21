@@ -37,6 +37,7 @@ FxxkJson is a local-first desktop JSON tool for importing, formatting, repairing
 
 - **Raw JSON on the left:** enter, paste, and modify source text; search and replace are available here.
 - **Formatted result on the right:** inspect structure, search, fold, copy, or edit nodes.
+  - Use the **Text / Tree** switch in the pane header. Tree view opens the root initially and shows field names, array indexes, and child counts. Select a node to inspect its Key / Value details in the right-hand sidebar. Arrays and objects show a compact count summary. Select **View full value** to browse sections or **Copy full value** to copy the entire value. You can also copy the key or path and edit the node. Drag the sidebar divider to adjust its width, or collapse the sidebar. It collapses automatically in narrow windows. Use the search button or the existing find shortcuts to reveal matching nodes. Virtual scrolling remains active when all nodes are expanded.
 - **Center splitter:** drag horizontally to resize the panes.
 - **Top action area:** format, repair, escape, edit, compare, fold, and clear content.
 - **Top view area:** line wrapping, large-file locate, and performance details.

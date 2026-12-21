@@ -1,0 +1,254 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createRef, type ComponentProps } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SEARCH_OPTIONS } from '../types/jsonTool';
+import { buildJsonTreeIndex } from '../utils/jsonTreeIndex';
+import { createTranslator } from '../utils/i18n';
+import { writeTextToClipboard } from '../utils/clipboard';
+import type { TreeWorkerRequest } from '../workers/jsonTree.worker';
+import JsonTreeView from './JsonTreeView';
+import type { LargeJsonReadonlyViewerHandle } from './LargeJsonReadonlyViewer';
+
+vi.mock('../utils/clipboard', () => ({ writeTextToClipboard: vi.fn(async () => {}) }));
+
+class TreeWorkerMock {
+  static instances: TreeWorkerMock[] = [];
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: ((event: { preventDefault: () => void }) => void) | null = null;
+  onmessageerror: (() => void) | null = null;
+  terminate = vi.fn();
+  text = '';
+  constructor() {
+    TreeWorkerMock.instances.push(this);
+  }
+  postMessage = vi.fn((message: TreeWorkerRequest) => {
+    if (message.type === 'build') this.text = message.text;
+  });
+  emit(data: unknown) {
+    this.onmessage?.({ data });
+  }
+  build() {
+    this.emit({ type: 'built', index: buildJsonTreeIndex(this.text) });
+  }
+}
+
+const fixture = '{"outer":[{"name":"first"},{"name":"second"}],"empty":{},"precise":9007199254740993}';
+const initialProps = () => ({
+  text: fixture,
+  isDarkMode: false,
+  isFindOpen: false,
+  searchTerm: '',
+  searchOptions: DEFAULT_SEARCH_OPTIONS,
+  onSearchTermChange: vi.fn(),
+  onSearchOptionsChange: vi.fn(),
+  onCloseFind: vi.fn(),
+  onSelect: vi.fn(),
+  onEditValue: vi.fn(),
+  onDeleteValue: vi.fn(),
+  onRenameKey: vi.fn(),
+  onUnescapeValue: vi.fn(),
+  t: createTranslator('en'),
+});
+
+function setup(overrides: Partial<ComponentProps<typeof JsonTreeView>> = {}) {
+  const props = { ...initialProps(), ...overrides };
+  const ref = createRef<LargeJsonReadonlyViewerHandle>();
+  const result = render(<JsonTreeView {...props} ref={ref} />);
+  const worker = TreeWorkerMock.instances.at(-1)!;
+  const node = (id: number) => result.container.querySelector<HTMLElement>(`[data-tree-id="${id}"]`)!;
+  const toggle = (id: number) => fireEvent.click(within(node(id)).getByRole('button'));
+  return { ...result, props, ref, worker, node, toggle };
+}
+
+describe('JsonTreeView', () => {
+  beforeEach(() => {
+    TreeWorkerMock.instances = [];
+    vi.stubGlobal('Worker', TreeWorkerMock);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it('builds only when mounted, shows summary rows and navigates to nested nodes', async () => {
+    const { worker, node, toggle, ref, props, unmount } = setup();
+    expect(screen.getByText('Building tree view…')).toBeInTheDocument();
+    act(() => worker.build());
+    expect(screen.getAllByRole('treeitem')).toHaveLength(4);
+    expect(node(2)).toHaveAttribute('aria-label', 'outer · 2 items');
+    toggle(2);
+    toggle(3);
+    fireEvent.click(node(4));
+    expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('region', { name: 'Node details' })).getByText('JSON Path', { exact: true })
+    ).toBeInTheDocument();
+    expect(props.onSelect).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), ['outer', 0, 'name']);
+    fireEvent.click(screen.getByText('Copy key'));
+    await waitFor(() => expect(writeTextToClipboard).toHaveBeenCalledWith('name'));
+    fireEvent.click(screen.getByText('Copy JSON Path'));
+    await waitFor(() => expect(writeTextToClipboard).toHaveBeenCalledWith('$.outer[0].name'));
+    fireEvent.click(screen.getByText('Copy value'));
+    const request = worker.postMessage.mock.calls.at(-1)![0];
+    expect(request).toMatchObject({ type: 'copy', mode: 'value' });
+    if (request.type === 'copy')
+      act(() => worker.emit({ type: 'copy-result', requestId: request.requestId, value: 'first' }));
+    await waitFor(() => expect(writeTextToClipboard).toHaveBeenCalledWith('first'));
+    fireEvent.click(screen.getByText('Edit current value'));
+    expect(props.onEditValue).toHaveBeenCalled();
+    toggle(2);
+    expect(screen.queryByText('$.outer[0].name')).not.toBeInTheDocument();
+    act(() => ref.current!.unfoldAll());
+    expect(screen.getAllByRole('treeitem')).toHaveLength(8);
+    act(() => ref.current!.foldAll());
+    expect(screen.getAllByRole('treeitem')).toHaveLength(1);
+    act(() => ref.current!.revealOffset(fixture.indexOf('second')));
+    expect(screen.getByText('$.outer[1].name')).toBeInTheDocument();
+    act(() => ref.current!.focus());
+    expect(screen.getByRole('tree')).toHaveFocus();
+    unmount();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('supports keyboard navigation, folding, and context menu actions', () => {
+    const { worker, node, props } = setup();
+    act(() => worker.build());
+    const tree = screen.getByRole('tree');
+    fireEvent.keyDown(tree, { key: 'Home' });
+    fireEvent.keyDown(tree, { key: 'ArrowDown' });
+    fireEvent.keyDown(tree, { key: 'ArrowRight' });
+    fireEvent.keyDown(tree, { key: 'ArrowRight' });
+    expect(node(3)).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(tree, { key: 'Enter' });
+    fireEvent.keyDown(tree, { key: 'ArrowDown' });
+    expect(node(4)).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(tree, { key: 'ArrowUp' });
+    fireEvent.keyDown(tree, { key: 'ArrowLeft' });
+    fireEvent.keyDown(tree, { key: 'ArrowLeft' });
+    expect(node(2)).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(tree, { key: 'End' });
+    expect(screen.getByText('$.precise')).toBeInTheDocument();
+    fireEvent.contextMenu(node(8));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit current value' }));
+    expect(props.onEditValue).toHaveBeenCalled();
+  });
+
+  it('reaches collapsed matches and loads another search batch', async () => {
+    const { worker, props, rerender } = setup({ isFindOpen: true, searchTerm: 'name' });
+    act(() => worker.build());
+    await waitFor(() =>
+      expect(worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'search', query: 'name' }))
+    );
+    const request = worker.postMessage.mock.calls.at(-1)![0];
+    if (request.type !== 'search') throw new Error('Missing search');
+    act(() =>
+      worker.emit({
+        type: 'search-result',
+        requestId: request.requestId,
+        offsets: [fixture.indexOf('name')],
+        hasMore: true,
+        next: 20,
+      })
+    );
+    expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Load more'));
+    const next = worker.postMessage.mock.calls.at(-1)![0];
+    expect(next).toMatchObject({ type: 'search', start: 20 });
+    if (next.type === 'search')
+      act(() =>
+        worker.emit({
+          type: 'search-result',
+          requestId: next.requestId,
+          offsets: [fixture.lastIndexOf('name')],
+          hasMore: false,
+          next: 40,
+        })
+      );
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('$.outer[1].name')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('Search node keys or values'), { target: { value: 'second' } });
+    expect(props.onSearchTermChange).toHaveBeenCalledWith('second');
+    rerender(<JsonTreeView {...props} searchTerm="second" />);
+    act(() =>
+      worker.emit({ type: 'search-result', requestId: request.requestId, offsets: [0], hasMore: false, next: 0 })
+    );
+    expect(screen.queryByText('1/1')).not.toBeInTheDocument();
+  });
+
+  it('pages long values and reports copy errors', async () => {
+    const { worker, node } = setup({ text: JSON.stringify({ text: 'x'.repeat(9000) + 'tail' }) });
+    act(() => worker.build());
+    fireEvent.click(node(2));
+    expect(screen.queryByLabelText('Full value')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('View full value'));
+    fireEvent.click(screen.getByText('Next section'));
+    expect(screen.getByText(/tail"$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Previous section'));
+    expect(screen.queryByText(/tail"$/)).not.toBeInTheDocument();
+    vi.mocked(writeTextToClipboard).mockRejectedValueOnce(new Error('clipboard'));
+    fireEvent.click(screen.getByText('Copy key'));
+    await waitFor(() => expect(screen.getByText('Copy failed')).toBeInTheDocument());
+    fireEvent.click(
+      within(screen.getByRole('region', { name: 'Node details' })).getByRole('button', { name: 'Hide node details' })
+    );
+    expect(screen.queryByRole('region', { name: 'Node details' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show node details' }));
+    expect(screen.getByRole('region', { name: 'Node details' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Key' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Value' })).toBeInTheDocument();
+    const divider = screen.getByRole('separator', { name: 'Resize node details' });
+    fireEvent.keyDown(divider, { key: 'ArrowLeft' });
+    expect(divider).toHaveAttribute('aria-valuenow', '250');
+    fireEvent.keyDown(divider, { key: 'ArrowRight' });
+    expect(divider).toHaveAttribute('aria-valuenow', '230');
+  });
+
+  it('summarizes containers and reveals or copies complete values on demand', async () => {
+    const text = '{"items":[{"id":9007199254740993,"name":"x"},2],"emptyArray":[],"emptyObject":{},"flag":true}';
+    const { worker, node } = setup({ text });
+    act(() => worker.build());
+    const details = () => within(screen.getByRole('region', { name: 'Node details' }));
+    fireEvent.click(node(2));
+    expect(details().getByText('Array (2 items)')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Full value')).not.toBeInTheDocument();
+    fireEvent.click(details().getByText('View full value'));
+    expect(screen.getByLabelText('Full value')).toHaveTextContent('[{"id":9007199254740993,"name":"x"},2]');
+    fireEvent.click(details().getByText('Copy full value'));
+    const request = worker.postMessage.mock.calls.at(-1)![0];
+    expect(request).toMatchObject({ type: 'copy', mode: 'value', start: 9, end: text.indexOf(',"emptyArray"') });
+    if (request.type === 'copy')
+      act(() =>
+        worker.emit({
+          type: 'copy-result',
+          requestId: request.requestId,
+          value: text.slice(request.start, request.end),
+        })
+      );
+    await waitFor(() => expect(writeTextToClipboard).toHaveBeenCalledWith('[{"id":9007199254740993,"name":"x"},2]'));
+    fireEvent.click(details().getByText('Hide full value'));
+    expect(screen.queryByLabelText('Full value')).not.toBeInTheDocument();
+    fireEvent.click(node(1));
+    expect(details().getByText('Object (4 fields)')).toBeInTheDocument();
+    fireEvent.click(details().getByText('View full value'));
+    fireEvent.click(node(7));
+    expect(details().getByText('[]')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Full value')).not.toBeInTheDocument();
+    fireEvent.click(node(8));
+    expect(details().getByText('{}')).toBeInTheDocument();
+    expect(details().queryByText('View full value')).not.toBeInTheDocument();
+    fireEvent.click(node(9));
+    expect(details().getByText('true')).toBeInTheDocument();
+  });
+
+  it('reports worker errors and keeps an empty document idle', () => {
+    const empty = setup({ text: '' });
+    expect(TreeWorkerMock.instances).toHaveLength(0);
+    empty.unmount();
+    const { worker } = setup();
+    act(() => worker.emit({ type: 'error' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load the tree');
+  });
+});

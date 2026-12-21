@@ -86,7 +86,8 @@ export function usePreserveActiveTabViewState({
 
     if (previousTabId && previousTabId !== activeTabId) {
       leftViewStateByTabRef.current[previousTabId] = leftEditorRef.current?.saveViewState() ?? null;
-      rightViewStateByTabRef.current[previousTabId] = rightEditorRef.current?.saveViewState() ?? null;
+      rightViewStateByTabRef.current[previousTabId] =
+        rightEditorRef.current?.saveViewState() ?? rightViewStateByTabRef.current[previousTabId] ?? null;
       onDeactivateTab?.(previousTabId);
     }
 

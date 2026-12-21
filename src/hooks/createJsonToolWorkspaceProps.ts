@@ -80,6 +80,8 @@ type JsonToolOverlayInput = {
 };
 
 type JsonToolToolbarInput = {
+  rightViewMode?: RightPaneProps['viewMode'];
+  treeViewerRef?: RightPaneProps['treeViewerRef'];
   duplicateWarning?: JsonToolToolbarProps['duplicateWarning'];
   handleLocateDuplicate?: JsonToolToolbarProps['onLocateDuplicate'];
   accentTheme: AppAccentTheme;
@@ -120,6 +122,9 @@ type JsonToolToolbarInput = {
 };
 
 type JsonToolPanesInput = {
+  treeDocumentKey?: RightPaneProps['treeDocumentKey'];
+  onRightViewModeChange?: RightPaneProps['onViewModeChange'];
+  onSelectTreeNode?: RightPaneProps['onSelectTreeNode'];
   activeDocumentMeta: { rawLength: number };
   activeLargeRawViewerData: LeftPaneProps['activeLargeRawViewerData'];
   activeLargeViewerFoldState: RightPaneProps['activeLargeViewerFoldState'];
