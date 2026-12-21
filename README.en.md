@@ -57,6 +57,7 @@ Current builds are unsigned, so macOS Gatekeeper or Windows SmartScreen may show
 - Escape and unescape JSON strings.
 - Search and replace raw JSON on the left.
 - Search, fold, copy values, and copy JSON Path from the formatted result.
+- Switch between text and tree views, browse Key / Value details, locate exact paths, fold subtrees, save favorites, and navigate paginated search results with large-file virtual scrolling.
 - Edit the current node, delete nodes, and rename keys.
 - Manage multiple tabs and compare JSON differences between two tabs.
 - Preserve large integers, precise decimals, and duplicate fields during formatting and edit saves; warn about duplicate keys and pause ambiguous structural comparisons.

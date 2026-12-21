@@ -134,6 +134,7 @@ jobs:
           node ./scripts/e2e-electron-middle-error.mjs
           node ./scripts/e2e-electron-lossless-save.mjs
           node ./scripts/e2e-electron-compare-restore.mjs
+          node ./scripts/e2e-electron-tree-view.mjs
         env:
           HANJSON_E2E_ARTIFACT_DIR: electron-e2e-artifacts
 

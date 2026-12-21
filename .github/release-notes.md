@@ -1,5 +1,7 @@
 ## v1.0.37 本次更新
 
+- 新增高性能树形视图，支持文本切换、节点详情、完整值查看、Key/Value 搜索、精确 JSON Path、局部折叠及节点收藏。
+- 保留树形浏览状态；编辑后恢复位置、维护收藏路径、复用有内存上限的索引；修复超大文件文本视图无法滚到末尾的问题。
 - 修复大文件编辑后保存关闭的卡顿，避免弹窗隐藏后对整份超长 JSON 重算布局，保留正常缩放和错误校验。
 - 格式化、编辑保存和节点复制保留长整数、高精度小数、指数写法及重复字段，不再因重新序列化悄悄改变数值或丢掉字段。
 - 重复 key 提供提示和原文定位；结构对比发现重复 key 时指出具体哪一侧有问题，避免误判内容一致。
@@ -10,6 +12,8 @@
 
 ## What's New in v1.0.37
 
+- Add a virtualized tree view with text switching, node details, full values, scoped Key/Value search, exact JSON Paths, subtree folding, and favorites.
+- Restore browsing positions after edits, maintain favorite paths, reuse bounded indexes, and fix tail navigation beyond the browser's scroll-height limit.
 - Avoid costly hidden-editor layout when saving large JSON edits, while preserving responsive resizing and validation.
 - Preserve large integers, precise decimals, exponent notation, and duplicate members when formatting, saving edits, or copying nodes, without silent numeric changes or field loss.
 - Warn about duplicate keys and locate them in raw text. Structural comparison identifies duplicates on either side instead of reporting misleading equality.

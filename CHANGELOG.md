@@ -1,9 +1,13 @@
 # 更新日志 / Changelog
 
-## v1.0.37 — 2026-09-07
+## v1.0.37 — 2026-12-22
 
 ### 中文
 
+- 新增右侧文本 / 树形视图切换：紧凑索引、虚拟滚动、可调宽度的 Key / Value 详情、完整值分段查看与复制，支持深层节点及 2MB/20MB/40MB 大文件。
+- 树形搜索支持 Key、Value、全部和精确 JSON Path，匹配高亮、分页结果、局部展开折叠、可点击的上级路径及双向视图定位。
+- 保留标签浏览状态，单节点编辑后恢复位置；增加有限大小的索引复用和标签内收藏，并在重命名、删除及数组下标变化后维护收藏路径。
+- 修复超长格式化文档超过浏览器滚动高度上限时无法到达末尾的问题，并优化格式化 UTF-8 结果复用及性能采样。
 - 结构对比检测并提示两侧重复 key，避免覆盖字段后误判为一致；新增差异类型与字段路径筛选，明确区分已加载范围和完整结果，支持继续加载后续匹配。
 - 新增“恢复关闭的标签”（更多菜单或 Ctrl/Cmd + Shift + T），仅在本次运行中保留最多 10 份原文和名称，总文本内存预算 128 MiB；恢复时重新构建查看器，不保留旧索引或将报文写入磁盘。
 
@@ -14,6 +18,10 @@
 
 ### English
 
+- Add Text / Tree switching with compact indexes, virtual scrolling, a resizable Key / Value inspector, and paged full-value inspection and copying for deeply nested and 2MB/20MB/40MB documents.
+- Tree search supports keys, values, all fields, and exact JSON Paths, with highlighting, paginated results, subtree folding, clickable ancestors, and navigation between views.
+- Restore browsing state across tabs and node edits. Reuse bounded indexes and maintain tab-local favorites when keys are renamed, nodes are deleted, or array indexes shift.
+- Fix tail navigation when formatted documents exceed the browser's scroll-height limit; reuse formatted UTF-8 output and align performance sampling.
 - Structural comparison now reports duplicate keys on either side instead of silently comparing overwritten fields. Added type/path filters with explicit partial-result status and continuation for later matches.
 - Added Reopen closed tab (More menu or Ctrl/Cmd + Shift + T). Retains up to 10 source texts/names within a conservative 128 MiB text-memory budget for this session only; viewers are rebuilt on restore, without retaining old indexes or writing documents to disk.
 
