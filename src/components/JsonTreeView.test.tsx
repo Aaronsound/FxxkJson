@@ -60,13 +60,17 @@ function setup(overrides: Partial<ComponentProps<typeof JsonTreeView>> = {}) {
   return { ...result, props, ref, worker, node, toggle };
 }
 
-describe('JsonTreeView', () => {
+// Rendering the virtual tree and querying its accessibility roles under coverage can
+// take several seconds on shared Intel macOS runners. Runtime performance is
+// checked separately by the large-file benchmarks and Electron E2E tests.
+describe('JsonTreeView', { timeout: 30_000 }, () => {
   beforeEach(() => {
     TreeWorkerMock.instances = [];
     vi.stubGlobal('Worker', TreeWorkerMock);
   });
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -134,12 +138,12 @@ describe('JsonTreeView', () => {
     expect(props.onEditValue).toHaveBeenCalled();
   });
 
-  it('reaches collapsed matches and loads another search batch', async () => {
+  it('reaches collapsed matches and loads another search batch', () => {
+    vi.useFakeTimers();
     const { worker, props, rerender } = setup({ isFindOpen: true, searchTerm: 'name' });
     act(() => worker.build());
-    await waitFor(() =>
-      expect(worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'search', query: 'name' }))
-    );
+    act(() => vi.advanceTimersByTime(120));
+    expect(worker.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'search', query: 'name' }));
     const request = worker.postMessage.mock.calls.at(-1)![0];
     if (request.type !== 'search') throw new Error('Missing search');
     act(() =>
@@ -186,11 +190,13 @@ describe('JsonTreeView', () => {
     expect(screen.queryByText('1/1')).not.toBeInTheDocument();
   });
 
-  it('pages search results without rendering all matches and permits hiding the list', async () => {
+  it('pages search results without rendering all matches and permits hiding the list', () => {
+    vi.useFakeTimers();
     const text = JSON.stringify(Array.from({ length: 120 }, () => 'needle'));
     const { worker, container } = setup({ text, isFindOpen: true, searchTerm: 'needle' });
     act(() => worker.build());
-    await waitFor(() => expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'search' }));
+    act(() => vi.advanceTimersByTime(120));
+    expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'search' });
     const request = worker.postMessage.mock.calls.at(-1)![0];
     if (request.type !== 'search') throw new Error('Missing search');
     act(() =>
