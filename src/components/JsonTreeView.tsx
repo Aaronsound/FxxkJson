@@ -13,6 +13,7 @@ import type { I18nKey } from '../utils/i18n';
 import { writeTextToClipboard } from '../utils/clipboard';
 import { formatJsonPath, parseExactJsonPath } from '../utils/jsonPath';
 import { resolveTreePath } from '../utils/jsonTreePath';
+import type { JsonViewNavigation } from '../utils/jsonViewNavigation';
 import { restoreTreeMutation, type TreeMutation } from '../utils/jsonTreeMutationState';
 import { getViewportContextMenuPosition } from '../utils/contextMenuPosition';
 import {
@@ -47,6 +48,8 @@ const RESULT_PAGE_SIZE = 50;
 const DEFAULT_FOLD: TreeFoldState = { expandedByDefault: false, exceptions: new Set([1]) };
 
 interface Props {
+  navigation?: JsonViewNavigation | null;
+  onNavigationConsumed?: () => void;
   documentKey?: string;
   rawRevision?: number;
   stateCache?: JsonTreeViewStateCache;
@@ -68,6 +71,7 @@ interface Props {
 
 export interface JsonTreeViewHandle extends LargeJsonReadonlyViewerHandle {
   prepareMutation: (mutation: TreeMutation, rawRevision: number) => void;
+  getSelectedOffset: () => { start: number; end: number; path: JsonEditPath } | null;
 }
 
 type BuildResponse = { type: 'built'; index: JsonTreeIndex } | { type: 'error' };
@@ -383,6 +387,13 @@ const JsonTreeView = forwardRef<JsonTreeViewHandle, Props>(function JsonTreeView
   );
 
   useEffect(() => {
+    const navigation = props.navigation;
+    if (!index || navigation?.mode !== 'tree' || navigation.documentKey !== props.documentKey) return;
+    reveal(navigation.start);
+    props.onNavigationConsumed?.();
+  }, [index, props.navigation, props.documentKey, props.onNavigationConsumed, reveal]);
+
+  useEffect(() => {
     if (matches.length && props.isFindOpen && searchScope !== 'path') reveal(matches[matchIndex].offset);
   }, [matches, matchIndex, reveal, props.isFindOpen, searchScope]);
 
@@ -503,6 +514,11 @@ const JsonTreeView = forwardRef<JsonTreeViewHandle, Props>(function JsonTreeView
     unfoldAll: () => changeFold(true),
     focus: () => containerRef.current?.focus(),
     revealOffset: reveal,
+    getSelectedOffset: () => {
+      if (!index || selected === null) return null;
+      const node = readTreeNode(index, selected);
+      return { start: node.value, end: node.end, path: treeNodePath(text, index, selected) };
+    },
     prepareMutation: (mutation, rawRevision) => {
       if (!index || !props.documentKey || !props.stateCache || selected === null) return;
       if (props.rawRevision !== undefined && props.rawRevision + 1 !== rawRevision) return;
@@ -585,6 +601,22 @@ const JsonTreeView = forwardRef<JsonTreeViewHandle, Props>(function JsonTreeView
     () => (index && selected !== null ? formatJsonPath(treeNodePath(text, index, selected)) : ''),
     [index, selected, text]
   );
+  const pathCrumbs = useMemo(() => {
+    if (!index || selected === null) return [];
+    const ancestors: number[] = [];
+    for (let id = selected; id; id = readTreeNode(index, id).parent) ancestors.push(id);
+    ancestors.reverse();
+    // Extremely deep documents still render a bounded number of controls.
+    const visible = ancestors.length > 32 ? [ancestors[0], ...ancestors.slice(-31)] : ancestors;
+    return visible.map((id, position) => {
+      const key = treeNodeKey(text, readTreeNode(index, id));
+      return {
+        id,
+        label: key === null ? '$' : formatJsonPath([key]).slice(1),
+        gap: position === 1 && visible.length !== ancestors.length,
+      };
+    });
+  }, [index, selected, text]);
   const toggleFavorite = (path: string) => {
     if (!props.documentKey || !props.stateCache || !path) return;
     favoriteRequest.current++;
@@ -1213,7 +1245,29 @@ const JsonTreeView = forwardRef<JsonTreeViewHandle, Props>(function JsonTreeView
                   )}
                   <div className="json-tree-detail-path">
                     <span>{t('pane.metaPath')}</span>
-                    <code>{selectedPath}</code>
+                    <code title={selectedPath} aria-label={selectedPath}>
+                      {pathCrumbs.map((crumb) => (
+                        <span key={crumb.id} className="json-tree-path-segment">
+                          {crumb.gap && <span aria-hidden="true">…</span>}
+                          {crumb.id === selected ? (
+                            <span aria-current="location">{crumb.label}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              title={t('tree.goToAncestor', { key: crumb.label })}
+                              onClick={() => {
+                                if (index) {
+                                  if (containerRef.current) containerRef.current.scrollLeft = 0;
+                                  reveal(readTreeNode(index, crumb.id).value);
+                                }
+                              }}
+                            >
+                              {crumb.label}
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </code>
                   </div>
                   <div className="json-tree-detail-actions">
                     <button type="button" onClick={() => void copyNode(selectedNode.id, 'key')}>

@@ -631,6 +631,21 @@
   border-radius: 4px;
 }
 
+.json-tree-path-segment button {
+  font: inherit;
+  color: var(--app-accent-text);
+  background: transparent;
+  padding: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.json-tree-path-segment button:hover:not(:disabled) {
+  text-decoration: underline;
+  background: var(--app-accent-soft);
+}
+
 .json-tree-detail-path pre {
   max-height: 96px;
   overflow: auto;

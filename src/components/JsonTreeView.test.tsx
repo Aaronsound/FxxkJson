@@ -80,7 +80,7 @@ describe('JsonTreeView', () => {
     toggle(2);
     toggle(3);
     fireEvent.click(node(4));
-    expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+    expect(screen.getByLabelText('$.outer[0].name')).toBeInTheDocument();
     expect(
       within(screen.getByRole('region', { name: 'Node details' })).getByText('JSON Path', { exact: true })
     ).toBeInTheDocument();
@@ -98,13 +98,13 @@ describe('JsonTreeView', () => {
     fireEvent.click(screen.getByText('Edit current value'));
     expect(props.onEditValue).toHaveBeenCalled();
     toggle(2);
-    expect(screen.queryByText('$.outer[0].name')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('$.outer[0].name')).not.toBeInTheDocument();
     act(() => ref.current!.unfoldAll());
     expect(screen.getAllByRole('treeitem')).toHaveLength(8);
     act(() => ref.current!.foldAll());
     expect(screen.getAllByRole('treeitem')).toHaveLength(1);
     act(() => ref.current!.revealOffset(fixture.indexOf('second')));
-    expect(screen.getByText('$.outer[1].name')).toBeInTheDocument();
+    expect(screen.getByLabelText('$.outer[1].name')).toBeInTheDocument();
     act(() => ref.current!.focus());
     expect(screen.getByRole('tree')).toHaveFocus();
     unmount();
@@ -128,7 +128,7 @@ describe('JsonTreeView', () => {
     fireEvent.keyDown(tree, { key: 'ArrowLeft' });
     expect(node(2)).toHaveAttribute('aria-selected', 'true');
     fireEvent.keyDown(tree, { key: 'End' });
-    expect(screen.getByText('$.precise')).toBeInTheDocument();
+    expect(screen.getByLabelText('$.precise')).toBeInTheDocument();
     fireEvent.contextMenu(node(8));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit current value' }));
     expect(props.onEditValue).toHaveBeenCalled();
@@ -151,7 +151,7 @@ describe('JsonTreeView', () => {
         next: { offset: 20, local: 0 },
       })
     );
-    expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+    expect(screen.getByLabelText('$.outer[0].name')).toBeInTheDocument();
     expect(document.querySelector('.json-tree-match.active')).toHaveTextContent('name');
     expect(screen.getByRole('button', { name: /#1 \$\.outer\[0\]\.name/ })).toBeInTheDocument();
     fireEvent.click(screen.getByText('Load more'));
@@ -168,9 +168,9 @@ describe('JsonTreeView', () => {
         })
       );
     fireEvent.click(screen.getByRole('button', { name: /#2 \$\.outer\[1\]\.name/ }));
-    expect(screen.getByText('$.outer[1].name')).toBeInTheDocument();
+    expect(screen.getByLabelText('$.outer[1].name')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
-    expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+    expect(screen.getByLabelText('$.outer[0].name')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('Search node keys or values'), { target: { value: 'second' } });
     expect(props.onSearchTermChange).toHaveBeenCalledWith('second');
     rerender(<JsonTreeView {...props} searchTerm="second" />);
@@ -209,7 +209,7 @@ describe('JsonTreeView', () => {
     );
     expect(container.querySelectorAll('.json-tree-result')).toHaveLength(50);
     fireEvent.click(screen.getByRole('button', { name: 'Next results page' }));
-    expect(screen.getByText('$[50]')).toBeInTheDocument();
+    expect(screen.getByLabelText('$[50]')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Next results page' }));
     expect(container.querySelectorAll('.json-tree-result')).toHaveLength(20);
     fireEvent.click(screen.getByRole('button', { name: /Search results/ }));
@@ -286,7 +286,27 @@ describe('JsonTreeView', () => {
     expect(second.node(4)).toHaveAttribute('aria-selected', 'true');
     expect(second.node(8)).toHaveAttribute('aria-expanded', 'true');
     expect(second.node(9)).toBeInTheDocument();
-    expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
+    expect(screen.getByLabelText('$.outer[0].name')).toBeInTheDocument();
+  });
+
+  it('follows a revision-scoped text handoff and navigates directly to ancestors', async () => {
+    const consumed = vi.fn();
+    const { worker, node, ref, props } = setup({
+      documentKey: 'a:1',
+      navigation: { documentKey: 'a:1', mode: 'tree', start: fixture.indexOf('second') },
+      onNavigationConsumed: consumed,
+    });
+    act(() => worker.build());
+    expect(node(6)).toHaveAttribute('aria-selected', 'true');
+    expect(consumed).toHaveBeenCalled();
+    expect(ref.current!.getSelectedOffset()?.path).toEqual(['outer', 1, 'name']);
+    fireEvent.click(screen.getByTitle('Go to ancestor [1]'));
+    expect(node(5)).toHaveAttribute('aria-selected', 'true');
+    expect(props.onSelect).toHaveBeenLastCalledWith(expect.any(Number), expect.any(Number), ['outer', 1]);
+    fireEvent.click(screen.getByTitle('Go to ancestor .outer'));
+    expect(node(2)).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByTitle('Go to ancestor $'));
+    expect(node(1)).toHaveAttribute('aria-selected', 'true');
   });
 
   it('favorites exact paths, restores them after edits and reports missing nodes', async () => {

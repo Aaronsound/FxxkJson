@@ -1,5 +1,5 @@
 import type { OnMount } from '@monaco-editor/react';
-import { type FC, type MutableRefObject, Suspense, lazy, useMemo } from 'react';
+import { type FC, type MutableRefObject, Suspense, lazy, useMemo, useEffect } from 'react';
 import type {
   JsonEditPath,
   JsonSearchOptions,
@@ -17,10 +17,14 @@ import './JsonTreeView.css';
 import { createJsonTreeViewStateCache } from '../utils/jsonTreeViewState';
 import type { JsonTreeViewHandle } from './JsonTreeView';
 import type { JsonTreeViewStateCache } from '../utils/jsonTreeViewState';
+import type { JsonViewNavigation } from '../utils/jsonViewNavigation';
 
 const JsonTreeView = lazy(() => import('./JsonTreeView'));
 
 interface RightJsonEditorPaneProps {
+  viewNavigation?: JsonViewNavigation | null;
+  onViewNavigationConsumed?: () => void;
+  onTextOffset?: (offset: number) => void;
   viewMode?: 'text' | 'tree';
   onViewModeChange?: (mode: 'text' | 'tree') => void;
   treeDocumentKey?: string;
@@ -83,6 +87,9 @@ interface RightJsonEditorPaneProps {
 const defaultT = createTranslator('zh');
 
 const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
+  viewNavigation,
+  onViewNavigationConsumed,
+  onTextOffset,
   viewMode = 'text',
   onViewModeChange,
   treeDocumentKey,
@@ -142,6 +149,11 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
   t = defaultT,
 }) => {
   const treeStateCache = useMemo(() => sharedTreeStateCache ?? createJsonTreeViewStateCache(), [sharedTreeStateCache]);
+  const navigation =
+    viewNavigation?.documentKey === treeDocumentKey && viewNavigation?.mode === viewMode ? viewNavigation : null;
+  useEffect(() => {
+    if (viewNavigation && !navigation) onViewNavigationConsumed?.();
+  }, [viewNavigation, navigation, onViewNavigationConsumed]);
   return (
     <div
       className="editor-pane right-editor-pane"
@@ -226,6 +238,8 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
               <JsonTreeView
                 key={treeDocumentKey}
                 documentKey={treeDocumentKey}
+                navigation={navigation}
+                onNavigationConsumed={onViewNavigationConsumed}
                 rawRevision={treeRawRevision}
                 stateCache={treeStateCache}
                 ref={treeViewerRef}
@@ -258,9 +272,14 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
               searchMatches={largeViewerMatches}
               activeMatchIndex={rightMatchIndex}
               selectedRange={rightSelectedRange}
+              navigationOffset={navigation?.start}
+              onNavigationConsumed={onViewNavigationConsumed}
               onFoldStateChange={onRightFoldStateChange}
               onMatchCountChange={onRightMatchCountChange}
-              onLocateOffset={onLocateRightOffset}
+              onLocateOffset={(offset) => {
+                onTextOffset?.(offset);
+                onLocateRightOffset(offset);
+              }}
               onCopyPath={onCopyRightPath}
               onCopyKey={onCopyRightKey}
               onCopyValue={onCopyRightValue}
@@ -275,7 +294,25 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
             />
           ) : !isBuildingDedicatedRightViewer ? (
             <JsonMonacoEditor
-              onMount={onRightMount}
+              onMount={(editor, monaco) => {
+                onRightMount(editor, monaco);
+                const model = editor.getModel();
+                if (navigation && model) {
+                  const position = model.getPositionAt(navigation.start);
+                  editor.setPosition(position, 'tree-navigation');
+                  editor.revealPositionInCenter(position);
+                  // Monaco automatically opens folded ancestors after cursor
+                  // movement. Recenter once its folding state has settled.
+                  void editor
+                    .getAction('editor.unfold')
+                    ?.run({ direction: 'up', levels: 1000, selectionLines: [position.lineNumber - 1] })
+                    .then(() => {
+                      if (editor.getModel() === model) editor.revealPositionInCenter(position);
+                    })
+                    .catch(() => {});
+                  onViewNavigationConsumed?.();
+                }
+              }}
               isDarkMode={isDarkMode}
               largeMode={isLargeFileMode}
               wrapLongLines={wrapLongLines}

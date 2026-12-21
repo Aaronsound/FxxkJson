@@ -1,5 +1,6 @@
 import type { JsonTreeIndex, TreeFoldState } from './jsonTreeIndex';
-import type { TreeMutationSnapshot } from './jsonTreeMutationState';
+import type { TreeMutation, TreeMutationSnapshot } from './jsonTreeMutationState';
+import { remapTreeFavorites } from './jsonTreeFavorites';
 
 const MAX_INDEX_BYTES = 64 * 1024 * 1024;
 const MAX_INDEX_ENTRIES = 3;
@@ -88,6 +89,10 @@ export function createJsonTreeViewStateCache(limit = 12, indexBudget = MAX_INDEX
         : [path, ...current].slice(0, MAX_FAVORITES);
       favorites.set(tab, next);
       return next;
+    },
+    applyFavoriteMutation(tabId: string, mutation: TreeMutation) {
+      const paths = favorites.get(tabId);
+      if (paths?.length) favorites.set(tabId, remapTreeFavorites(paths, mutation));
     },
     prepareMutation(snapshot: TreeMutationSnapshot) {
       mutations.set(treeTabKey(snapshot.sourceKey), snapshot);

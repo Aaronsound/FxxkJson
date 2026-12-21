@@ -1,4 +1,4 @@
-import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import { type Dispatch, type MutableRefObject, type SetStateAction, useRef } from 'react';
 import type * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import type { RightEditorContextMenuState } from '../components/RightEditorContextMenu';
 import type { StructureStatus } from '../types/jsonTool';
@@ -10,6 +10,7 @@ type RightNodeMutationOperation = 'delete-node' | 'rename-node-key';
 type CopyNodeDetailMode = 'path' | 'key' | 'compact-json' | 'formatted-json';
 
 interface UseRightEditorActionsArgs {
+  onTextOffset?: (tabId: string, offset: number) => void;
   activeTabIdRef: MutableRefObject<string>;
   applyRightNodeMutationAtOffset: (
     tabId: string,
@@ -42,6 +43,7 @@ interface UseRightEditorActionsArgs {
 }
 
 export function useRightEditorActions({
+  onTextOffset,
   activeTabIdRef,
   applyRightNodeMutationAtOffset,
   copyNodeDetailAtOffset,
@@ -62,6 +64,8 @@ export function useRightEditorActions({
   workerStructureEnabledRef,
   wrapLongLines,
 }: UseRightEditorActionsArgs) {
+  const onTextOffsetRef = useRef(onTextOffset);
+  onTextOffsetRef.current = onTextOffset;
   return (editor: monaco.editor.IStandaloneCodeEditor, monacoApi: typeof import('monaco-editor')) => {
     rightEditorRef.current = editor;
     const currentTabId = activeTabIdRef.current;
@@ -139,12 +143,25 @@ export function useRightEditorActions({
         return;
       }
 
+      const model = editor.getModel();
+      if (
+        model &&
+        event.target.position &&
+        (event.target.type === monacoApi.editor.MouseTargetType.CONTENT_TEXT ||
+          event.target.type === monacoApi.editor.MouseTargetType.CONTENT_EMPTY)
+      )
+        onTextOffsetRef.current?.(activeTabIdRef.current, model.getOffsetAt(event.target.position));
+
       rightContextMenuOffsetByTabRef.current[activeTabIdRef.current] = null;
       setRightEditorContextMenu(null);
     });
 
     editor.onDidChangeCursorPosition((event) => {
       const currentTabId = activeTabIdRef.current;
+      const rightModel = editor.getModel();
+      if (event.source === 'tree-navigation') return;
+      if (rightModel && (event.source === 'mouse' || event.source === 'keyboard'))
+        onTextOffsetRef.current?.(currentTabId, rightModel.getOffsetAt(event.position));
 
       if (
         largeModeRef.current[currentTabId] ||
@@ -154,8 +171,6 @@ export function useRightEditorActions({
         return;
       }
 
-      const rightModel = editor.getModel();
-
       if (!rightModel || (event.position.lineNumber === 1 && event.position.column === 1)) {
         return;
       }
@@ -163,8 +178,17 @@ export function useRightEditorActions({
       requestWorkerLocate(currentTabId, rightModel.getOffsetAt(event.position));
     });
 
-    editor.onMouseUp(() => {
+    editor.onMouseUp((event) => {
       const currentTabId = activeTabIdRef.current;
+      const model = editor.getModel();
+      if (
+        model &&
+        event.event.leftButton &&
+        event.target.position &&
+        (event.target.type === monacoApi.editor.MouseTargetType.CONTENT_TEXT ||
+          event.target.type === monacoApi.editor.MouseTargetType.CONTENT_EMPTY)
+      )
+        onTextOffsetRef.current?.(currentTabId, model.getOffsetAt(event.target.position));
 
       if (!largeModeRef.current[currentTabId] || !workerStructureEnabledRef.current[currentTabId]) {
         return;
@@ -174,7 +198,6 @@ export function useRightEditorActions({
         return;
       }
 
-      const model = editor.getModel();
       const position = editor.getPosition();
       if (!model || !position) {
         return;

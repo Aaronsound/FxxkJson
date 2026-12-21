@@ -2,6 +2,7 @@ import {
   forwardRef,
   type MouseEvent as ReactMouseEvent,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -28,7 +29,6 @@ import {
   buildLargeJsonWrapLayout,
   clamp,
   findCollapsedInterval,
-  getLargeJsonContentHeight,
   getLargeJsonWrapColumnCount,
 } from '../utils/largeJsonViewerRender';
 import LargeJsonContextMenu from './LargeJsonContextMenu';
@@ -39,6 +39,8 @@ const LINE_HEIGHT = JSON_EDITOR_LINE_HEIGHT;
 const OVERSCAN = 30;
 
 interface LargeJsonReadonlyViewerProps {
+  navigationOffset?: number;
+  onNavigationConsumed?: () => void;
   text: string;
   data: LargeJsonViewerData;
   isDarkMode: boolean;
@@ -87,6 +89,8 @@ const LargeJsonReadonlyViewer = forwardRef<LargeJsonReadonlyViewerHandle, LargeJ
       searchMatches: searchMatchesFromWorker,
       activeMatchIndex,
       selectedRange = null,
+      navigationOffset,
+      onNavigationConsumed,
       onFoldStateChange,
       onMatchCountChange,
       onLocateOffset,
@@ -172,6 +176,7 @@ const LargeJsonReadonlyViewer = forwardRef<LargeJsonReadonlyViewerHandle, LargeJ
     );
 
     const {
+      contentHeight,
       endVisibleIndex,
       getActualLineNumber,
       getRowStyle,
@@ -292,12 +297,34 @@ const LargeJsonReadonlyViewer = forwardRef<LargeJsonReadonlyViewerHandle, LargeJ
       onLocateOffset,
     });
 
-    const lineNumberWidth = `${lineNumberDigits}ch`;
-    const contentHeight = Math.max(
-      rowHeight,
-      wrapLayout ? getLargeJsonContentHeight(wrapLayout) : visibleLineCount * rowHeight
-    );
+    useEffect(() => {
+      if (navigationOffset === undefined) return;
+      const line = getLineNumberForOffset(data.lineStarts, clamp(navigationOffset, 0, text.length));
+      const collapsed = findCollapsedInterval(collapsedIntervals, line);
+      if (collapsed) {
+        expandLine(collapsed.triggerLine);
+        return;
+      }
+      const visibleIndex = getVisibleIndexForActualLine(line);
+      if (visibleIndex !== null && containerRef.current) {
+        const top = getRowTop(Math.max(0, visibleIndex - 3));
+        containerRef.current.scrollTop = top;
+        queueScrollTopUpdate(containerRef.current.scrollTop);
+        onNavigationConsumed?.();
+      }
+    }, [
+      navigationOffset,
+      onNavigationConsumed,
+      data.lineStarts,
+      text.length,
+      collapsedIntervals,
+      expandLine,
+      getVisibleIndexForActualLine,
+      getRowTop,
+      queueScrollTopUpdate,
+    ]);
 
+    const lineNumberWidth = `${lineNumberDigits}ch`;
     const renderLineText = useCallback(
       (lineNumber: number, lineText: string, selectedLineRange: LargeJsonLocalSelectionRange | null) => {
         return (

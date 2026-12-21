@@ -125,6 +125,9 @@ type JsonToolPanesInput = {
   treeDocumentKey?: RightPaneProps['treeDocumentKey'];
   treeRawRevision?: RightPaneProps['treeRawRevision'];
   treeStateCache?: RightPaneProps['treeStateCache'];
+  viewNavigation?: RightPaneProps['viewNavigation'];
+  onViewNavigationConsumed?: RightPaneProps['onViewNavigationConsumed'];
+  onTextOffset?: RightPaneProps['onTextOffset'];
   onRightViewModeChange?: RightPaneProps['onViewModeChange'];
   onSelectTreeNode?: RightPaneProps['onSelectTreeNode'];
   activeDocumentMeta: { rawLength: number };

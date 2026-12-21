@@ -86,6 +86,27 @@ const locatePath = async (value, status = '已定位到节点') => {
   );
 };
 const details = () => evaluate(cdp, `document.querySelector('.json-tree-details')?.textContent`);
+const clickTextWith = async (needle, selector) => {
+  const point = await evaluate(
+    cdp,
+    `(() => { const element = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(el => el.textContent.includes(${JSON.stringify(needle)})); if (!element) return null; const rect = element.getBoundingClientRect(); return { x: Math.min(rect.right - 3, rect.left + 70), y: rect.top + rect.height / 2 }; })()`
+  );
+  assert.ok(point, `text target ${needle} must be visible`);
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+    ...point,
+  });
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+    ...point,
+  });
+};
 const fingerprint = (side) => evaluate(cdp, `window.__HANJSON_E2E_APP__.getActive${side}Fingerprint()`);
 try {
   cdp = await connectAndPrepareElectronPage(port);
@@ -128,15 +149,29 @@ try {
   await view('text');
   assert.deepEqual(await fingerprint('Raw'), before);
   assert.deepEqual(await fingerprint('Formatted'), formattedBefore);
+  await waitFor(
+    () =>
+      evaluate(
+        cdp,
+        `document.querySelector('.right-editor-pane .rightNodeSelectionHighlight')?.textContent === '9007199254740993'`
+      ),
+    'tree to Monaco selection'
+  );
+  await clickTextWith('needle-last', '.right-editor-pane .view-line');
   await view('tree');
   assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'cache');
   assert.equal(
-    await evaluate(cdp, `document.querySelector('.json-tree-row[data-tree-id="6"]')?.getAttribute('aria-selected')`),
+    await evaluate(cdp, `document.querySelector('.json-tree-row[data-tree-id="10"]')?.getAttribute('aria-selected')`),
     'true'
   );
   assert.equal(
     await evaluate(cdp, `document.querySelector('.json-tree-row[data-tree-id="5"]')?.getAttribute('aria-expanded')`),
     'true'
+  );
+  await clickSelector(cdp, '.json-tree-path-segment button[title="定位到上级节点 .items"]');
+  assert.equal(
+    await evaluate(cdp, `document.querySelector('.json-tree-detail-path code')?.textContent`),
+    '$.resultObject.items'
   );
   await evaluate(cdp, `document.querySelector('.json-tree-list').focus()`);
   await pressShortcut(cdp, 'f', 'KeyF', 1);
@@ -191,6 +226,10 @@ try {
     'tree fully expanded'
   );
   assert.match(await evaluate(cdp, `document.querySelector('.json-tree-spacer').textContent`), /edited/);
+  await selectRow(10);
+  await clickButtonByText(cdp, '收藏节点');
+  await selectRow(9);
+  await clickButtonByText(cdp, '收藏节点');
   const mutationMenu = async (id, label) => {
     await evaluate(
       cdp,
@@ -213,6 +252,14 @@ try {
     async () => (await details())?.includes('$.resultObject.items[1].renamed'),
     'renamed tree node restored'
   );
+  await clickSelector(cdp, '.json-tree-favorites-trigger');
+  assert.ok(
+    await evaluate(
+      cdp,
+      `Array.from(document.querySelectorAll('.json-tree-favorite-row > button:first-child')).some(el => el.textContent === '$.resultObject.items[1].renamed')`
+    )
+  );
+  await clickSelector(cdp, '.json-tree-favorites-trigger');
   await mutationMenu(10, '删除当前节点');
   await waitFor(
     () => evaluate(cdp, `Boolean(document.querySelector('.right-node-mutation-card'))`),
@@ -228,6 +275,29 @@ try {
     await evaluate(cdp, `document.querySelector(${JSON.stringify(row(5))})?.getAttribute('aria-expanded')`),
     'true'
   );
+  assert.ok(await evaluate(cdp, `document.querySelector('.json-tree-favorites-trigger')?.textContent.includes('(1)')`));
+  await mutationMenu(5, '删除当前节点');
+  await waitFor(
+    () => evaluate(cdp, `Boolean(document.querySelector('.right-node-mutation-card'))`),
+    'delete earlier array element'
+  );
+  await clickButtonByText(cdp, '确认删除');
+  await waitFor(
+    () =>
+      evaluate(cdp, `document.querySelector('.json-tree-detail-path code')?.textContent === '$.resultObject.items'`),
+    'deleted array item parent'
+  );
+  await clickSelector(cdp, '.json-tree-favorites-trigger');
+  assert.equal(
+    await evaluate(cdp, `document.querySelector('.json-tree-favorite-row > button:first-child')?.textContent`),
+    '$.resultObject.items[0].id'
+  );
+  await clickSelector(cdp, '.json-tree-favorite-row > button:first-child');
+  await waitFor(
+    async () => (await details())?.includes('$.resultObject.items[0].id'),
+    'shifted favorite locates correct node'
+  );
+  await clickButtonByText(cdp, '取消收藏');
   console.log('Tree node edit, rename, delete, favorite and cached index restoration passed');
   await clickButtonByText(cdp, '折叠全部');
   await waitFor(() => evaluate(cdp, `document.querySelectorAll('.json-tree-row').length === 1`), 'tree collapsed');
@@ -667,6 +737,21 @@ try {
       assert.match(await details(), new RegExp(lastRecord.nested.requestId));
       console.log(JSON.stringify({ sizeMb: size, tailPathMs: Math.round(performance.now() - pathStart) }));
       await pressShortcut(cdp, 'Escape', 'Escape', 0);
+      await view('text');
+      await waitFor(
+        () =>
+          evaluate(
+            cdp,
+            `Array.from(document.querySelectorAll('.right-editor-pane .large-json-line-text')).some(el => el.textContent.includes(${JSON.stringify(lastRecord.nested.requestId)}))`
+          ),
+        'large tree to text tail reveal'
+      );
+      await clickTextWith(lastRecord.nested.requestId, '.right-editor-pane .large-json-line-text');
+      await view('tree');
+      await waitFor(
+        async () => (await details())?.includes(`$[${records.length - 1}].nested.requestId`),
+        'large text to tree tail reveal'
+      );
       await clickButtonByText(cdp, '折叠全部');
       await waitFor(
         () => evaluate(cdp, `document.querySelectorAll('.json-tree-row').length === 1`),

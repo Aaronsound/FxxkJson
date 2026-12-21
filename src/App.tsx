@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonTreeViewHandle } from './components/JsonTreeView';
 import { createJsonTreeViewStateCache } from './utils/jsonTreeViewState';
 import type { TreeMutation } from './utils/jsonTreeMutationState';
+import type { JsonViewNavigation } from './utils/jsonViewNavigation';
 import { formatJsonPath } from './utils/jsonPath';
 import JsonToolAppView from './components/JsonToolAppView';
 import { createJsonToolWorkspaceProps } from './hooks/createJsonToolWorkspaceProps';
@@ -54,6 +55,8 @@ const App: React.FC = () => {
   const [rightViewMode, setRightViewMode] = useState<'text' | 'tree'>('text');
   const treeViewerRef = useRef<JsonTreeViewHandle | null>(null);
   const treeStateCache = useMemo(() => createJsonTreeViewStateCache(), []);
+  const [viewNavigation, setViewNavigation] = useState<JsonViewNavigation | null>(null);
+  const textAnchorRef = useRef<{ documentKey: string; offset: number } | null>(null);
   const {
     activeTabId,
     warningsByTab,
@@ -90,7 +93,17 @@ const App: React.FC = () => {
   });
   useEffect(() => {
     treeStateCache.prune(documentMetaByTab);
+    const anchor = textAnchorRef.current;
+    if (
+      anchor &&
+      !Object.entries(documentMetaByTab).some(([id, meta]) => `${id}:${meta.formattedRevision}` === anchor.documentKey)
+    )
+      textAnchorRef.current = null;
   }, [treeStateCache, documentMetaByTab]);
+  useEffect(() => {
+    textAnchorRef.current = null;
+    setViewNavigation(null);
+  }, [activeTabId]);
   const {
     isLeftFindOpen,
     isLeftSearchLoadingMore,
@@ -527,7 +540,7 @@ const App: React.FC = () => {
 
   useRightNodeSelectionHighlight({
     editorRef: rightEditorRef,
-    isDisabled: shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer,
+    isDisabled: rightViewMode === 'tree' || shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer,
     selection: activeRightNodeSelection,
   });
   useDismissRightNodeSelection({
@@ -652,6 +665,7 @@ const App: React.FC = () => {
     handleUnescapeEditJsonContent,
   } = useJsonEditActions({
     onTreeMutation: (tabId, mutation, rawRevision) => {
+      treeStateCache.applyFavoriteMutation(tabId, mutation);
       if (activeTabIdRef.current === tabId) treeViewerRef.current?.prepareMutation(mutation, rawRevision);
     },
     activeTab,
@@ -670,6 +684,7 @@ const App: React.FC = () => {
 
   const { applyRightNodeMutationAtOffset, copyNodeDetailAtOffset, copyValueAtOffset } = useRightNodeActions({
     onTreeMutation: (tabId: string, mutation: TreeMutation, rawRevision: number) => {
+      treeStateCache.applyFavoriteMutation(tabId, mutation);
       if (activeTabIdRef.current === tabId) treeViewerRef.current?.prepareMutation(mutation, rawRevision);
     },
     applyNodeMutationArtifacts,
@@ -700,6 +715,9 @@ const App: React.FC = () => {
   });
 
   const handleRightMount: OnMount = useRightEditorActions({
+    onTextOffset: (tabId, offset) => {
+      textAnchorRef.current = { documentKey: `${tabId}:${documentMetaByTab[tabId]?.formattedRevision}`, offset };
+    },
     ...{ activeTabIdRef, applyRightNodeMutationAtOffset, copyNodeDetailAtOffset, copyValueAtOffset },
     ...{ formattedTextByTabRef, handleOpenEditNodeAtOffset, handleOpenUnescapedNodeAtOffset, largeModeRef },
     ...{ logRightEditorState, openRightFind, requestWorkerLocate, rightContextMenuOffsetByTabRef },
@@ -760,8 +778,24 @@ const App: React.FC = () => {
     treeDocumentKey: `${activeTab.id}:${activeDocumentMeta.formattedRevision}`,
     treeRawRevision: activeDocumentMeta.formattedRawRevision,
     treeStateCache,
+    viewNavigation,
+    onViewNavigationConsumed: () => setViewNavigation(null),
+    onTextOffset: (offset) => {
+      textAnchorRef.current = { documentKey: `${activeTab.id}:${activeDocumentMeta.formattedRevision}`, offset };
+    },
     onRightViewModeChange: (mode) => {
       if (mode === rightViewMode) return;
+      const documentKey = `${activeTab.id}:${activeDocumentMeta.formattedRevision}`;
+      const anchor = textAnchorRef.current;
+      const selection = mode === 'text' ? treeViewerRef.current?.getSelectedOffset() : null;
+      const textOffset = mode === 'tree' && anchor?.documentKey === documentKey ? anchor.offset : null;
+      const navigation = selection
+        ? { documentKey, mode, ...selection }
+        : textOffset !== null
+          ? { documentKey, mode, start: textOffset }
+          : null;
+      setViewNavigation(navigation);
+      textAnchorRef.current = null;
       if (rightEditorRef.current) rightViewStateByTabRef.current[activeTab.id] = rightEditorRef.current.saveViewState();
       resetRightSearchState();
       clearRightHighlights();
@@ -770,6 +804,14 @@ const App: React.FC = () => {
       setRightNodeSelection(activeTab.id, null);
       setLocateFeedback(activeTab.id, null);
       setRightViewMode(mode);
+      if (selection)
+        setRightNodeSelection(activeTab.id, {
+          path: selection.path,
+          pathText: formatJsonPath(selection.path),
+          startOffset: selection.start,
+          endOffset: selection.end,
+          updatedAt: Date.now(),
+        });
     },
     onSelectTreeNode: (offset, end, path) => {
       if (!isLargeFileMode || isLargeFileLocateEnabled) requestWorkerLocate(activeTab.id, offset);
