@@ -33,6 +33,12 @@ const ready = () =>
     'format ready'
   );
 const view = async (mode) => {
+  const headerControls = () =>
+    evaluate(
+      cdp,
+      `Array.from(document.querySelectorAll('.json-view-switch button, .json-tree-search-trigger')).map(el => { const rect = el.getBoundingClientRect(); return [rect.x, rect.y, rect.width, rect.height]; })`
+    );
+  const before = await headerControls();
   await clickSelector(cdp, `.json-view-switch button:${mode === 'tree' ? 'last' : 'first'}-child`);
   if (mode === 'tree')
     await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-row'))`), 'tree ready');
@@ -45,10 +51,40 @@ const view = async (mode) => {
         ),
       'text ready'
     );
+  const after = await headerControls();
+  assert.equal(before.length, 3);
+  assert.equal(after.length, 3);
+  for (let i = 0; i < before.length; i++) {
+    for (let j = 0; j < before[i].length; j++) {
+      assert.ok(
+        Math.abs(before[i][j] - after[i][j]) <= 1,
+        `header control moved during ${mode} switch: ${JSON.stringify({ before, after })}`
+      );
+    }
+  }
 };
 const row = (id) => `.json-tree-row[data-tree-id="${id}"]`;
 const selectRow = (id) => clickSelector(cdp, row(id));
 const expandRow = (id) => clickSelector(cdp, `${row(id)} button`);
+const subtree = async (id, expanded) => {
+  await evaluate(
+    cdp,
+    `document.querySelector(${JSON.stringify(row(id))}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 150 }))`
+  );
+  await clickButtonByText(cdp, expanded ? '展开此节点及全部子节点' : '折叠此节点及全部子节点');
+};
+const locatePath = async (value, status = '已定位到节点') => {
+  await evaluate(
+    cdp,
+    `(() => { const input = document.querySelector('.json-tree-path-find input'); input.focus(); input.select(); })()`
+  );
+  await insertText(cdp, value);
+  await clickButtonByText(cdp, '定位');
+  await waitFor(
+    () => evaluate(cdp, `document.querySelector('.json-tree-path-status')?.textContent === ${JSON.stringify(status)}`),
+    `path ${status}`
+  );
+};
 const details = () => evaluate(cdp, `document.querySelector('.json-tree-details')?.textContent`);
 const fingerprint = (side) => evaluate(cdp, `window.__HANJSON_E2E_APP__.getActive${side}Fingerprint()`);
 try {
@@ -60,6 +96,16 @@ try {
   await ready();
   const before = await fingerprint('Raw');
   const formattedBefore = await fingerprint('Formatted');
+  await clickSelector(cdp, '.json-tree-search-trigger');
+  await waitFor(
+    () => evaluate(cdp, `Boolean(document.querySelector('.right-editor-pane .pane-find-widget'))`),
+    'text header search opens'
+  );
+  await pressShortcut(cdp, 'Escape', 'Escape', 0);
+  await waitFor(
+    () => evaluate(cdp, `!document.querySelector('.right-editor-pane .pane-find-widget')`),
+    'text header search closes'
+  );
   await view('tree');
   assert.equal(await evaluate(cdp, `document.querySelectorAll('.json-tree-row').length`), 4);
   await expandRow(3);
@@ -240,6 +286,20 @@ try {
   const hiddenLayout = await sideLayout();
   assert.equal(hiddenLayout.treeHeight, initialLayout.treeHeight);
   assert.ok(hiddenLayout.treeWidth > initialLayout.treeWidth);
+  const reopenControl = await evaluate(
+    cdp,
+    `(() => {
+    const button = document.querySelector('.json-tree-details-open');
+    return { label: button.textContent.trim(), width: button.getBoundingClientRect().width, enabled: !button.disabled, writingMode: getComputedStyle(button.querySelector('span')).writingMode };
+  })()`
+  );
+  assert.equal(reopenControl.label, '节点详情');
+  assert.ok(reopenControl.enabled && reopenControl.width >= 28 && reopenControl.width <= 32);
+  assert.equal(reopenControl.writingMode, 'vertical-rl');
+  if (process.env.HANJSON_TREE_COLLAPSED_SCREENSHOT) {
+    const screenshot = await captureElectronScreenshot(cdp);
+    await writeFile(process.env.HANJSON_TREE_COLLAPSED_SCREENSHOT, Buffer.from(screenshot.data, 'base64'));
+  }
   await clickSelector(cdp, '.json-tree-details-open');
   await waitFor(() => evaluate(cdp, `Boolean(document.querySelector('.json-tree-details'))`), 'details reopened');
   assert.match(await details(), /1000/);
@@ -256,6 +316,11 @@ try {
         `!document.querySelector('.json-tree-details') && Boolean(document.querySelector('.json-tree-details-open'))`
       ),
     'compact window hides detail sidebar'
+  );
+  assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-details-open').disabled`), true);
+  assert.equal(
+    await evaluate(cdp, `document.querySelector('.json-tree-details-open').title`),
+    '请拉宽右侧视图以展开节点详情'
   );
   await cdp.send('Emulation.clearDeviceMetricsOverride');
   await waitFor(
@@ -337,8 +402,71 @@ try {
     () => evaluate(cdp, `Boolean(document.querySelector('.json-tree-value .json-tree-match.active'))`),
     'value-only highlight'
   );
+  await waitFor(
+    () => evaluate(cdp, `document.querySelectorAll('.json-tree-result').length === 2`),
+    'two value results with paths'
+  );
+  await clickSelector(cdp, '.json-tree-result:last-child');
+  await waitFor(async () => (await details())?.includes('$.nested.veryLong'), 'result click reveals node');
+  await evaluate(
+    cdp,
+    `(() => { const input = document.querySelector('.json-tree-find .pane-find-input'); input.focus(); input.select(); })()`
+  );
+  await insertText(cdp, 'item-');
+  await waitFor(
+    () =>
+      evaluate(
+        cdp,
+        `document.querySelectorAll('.json-tree-result').length === 50 && document.querySelector('.pane-find-count')?.textContent === '1/250'`
+      ),
+    'bounded first search result page'
+  );
+  await clickSelector(cdp, '.json-tree-results-header button:last-child');
+  await waitFor(
+    () =>
+      evaluate(cdp, `document.querySelector('.json-tree-result.active')?.textContent.includes('$.items[50].label')`),
+    'next search result page'
+  );
+  await clickSelector(cdp, '.json-tree-result:last-child');
+  await waitFor(async () => (await details())?.includes('$.items[99].label'), 'click paged result');
+  await clickSelector(cdp, '.json-tree-results-header button:first-child');
+  assert.equal(await evaluate(cdp, `document.querySelectorAll('.json-tree-result').length`), 0);
+  await clickSelector(cdp, '.json-tree-results-header button:first-child');
+  assert.equal(await evaluate(cdp, `document.querySelectorAll('.json-tree-result').length`), 50);
+  await clickButtonByText(cdp, 'JSON Path');
+  await locatePath('$.items[249].label');
+  assert.match(await details(), /item-249/);
+  await locatePath('$.items[250].label', '未找到对应节点');
+  await locatePath('$..label', '路径格式不正确，请输入完整 JSON Path。');
+  await locatePath('$.nested.veryLong');
   await pressShortcut(cdp, 'Escape', 'Escape', 0);
   await waitFor(() => evaluate(cdp, `!document.querySelector('.json-tree-find')`), 'scope search closed');
+  await evaluate(
+    cdp,
+    `(() => { const el = document.querySelector('.json-tree-list'); el.scrollTop = 0; el.scrollLeft = 0; })()`
+  );
+  await waitFor(
+    () => evaluate(cdp, `Boolean(document.querySelector(${JSON.stringify(row(6))}))`),
+    'items row in viewport'
+  );
+  await subtree(6, true);
+  await waitFor(
+    () => evaluate(cdp, `document.querySelector(${JSON.stringify(row(7))})?.getAttribute('aria-expanded') === 'true'`),
+    'nested array fully expanded'
+  );
+  assert.equal(
+    await evaluate(cdp, `document.querySelector(${JSON.stringify(row(4))})?.getAttribute('aria-expanded')`),
+    'true'
+  );
+  await subtree(6, false);
+  await waitFor(
+    () => evaluate(cdp, `!document.querySelector(${JSON.stringify(row(7))})`),
+    'only one subtree collapsed'
+  );
+  assert.equal(
+    await evaluate(cdp, `document.querySelector(${JSON.stringify(row(4))})?.getAttribute('aria-expanded')`),
+    'true'
+  );
   await clickButtonByText(cdp, '展开全部');
   await evaluate(
     cdp,
@@ -373,7 +501,9 @@ try {
     )
   );
   await view('text');
-  console.log('Tree browsing persistence, long row horizontal scrolling, scoped search and highlights passed');
+  console.log(
+    'Tree browsing persistence, horizontal scrolling, scoped search, result jumps, exact paths and subtree controls passed'
+  );
 
   for (const size of [2, 20, 40]) {
     const source =
@@ -451,7 +581,8 @@ try {
     await clickButtonByText(cdp, '折叠全部');
     await waitFor(() => evaluate(cdp, `document.querySelectorAll('.json-tree-row').length === 1`), 'large collapsed');
     if (size === 20 || size === 40) {
-      const lastRecord = JSON.parse(source).at(-1);
+      const records = JSON.parse(source);
+      const lastRecord = records.at(-1);
       await clickSelector(cdp, '.json-tree-search-trigger');
       await waitFor(
         () => evaluate(cdp, `Boolean(document.querySelector('.json-tree-find input'))`),
@@ -459,7 +590,30 @@ try {
       );
       await insertText(cdp, lastRecord.nested.requestId);
       await waitFor(async () => (await details())?.includes(lastRecord.nested.requestId), 'large search reaches tail');
+      await clickButtonByText(cdp, 'JSON Path');
+      const pathStart = performance.now();
+      await locatePath(`$[${records.length - 1}].nested.requestId`);
+      assert.match(await details(), new RegExp(lastRecord.nested.requestId));
+      console.log(JSON.stringify({ sizeMb: size, tailPathMs: Math.round(performance.now() - pathStart) }));
       await pressShortcut(cdp, 'Escape', 'Escape', 0);
+      await clickButtonByText(cdp, '折叠全部');
+      await waitFor(
+        () => evaluate(cdp, `document.querySelectorAll('.json-tree-row').length === 1`),
+        'root collapsed before subtree test'
+      );
+      await expandRow(1);
+      await waitFor(
+        () => evaluate(cdp, `Boolean(document.querySelector(${JSON.stringify(row(2))}))`),
+        'first large array item'
+      );
+      await subtree(2, true);
+      await waitFor(
+        () =>
+          evaluate(cdp, `document.querySelector(${JSON.stringify(row(2))})?.getAttribute('aria-expanded') === 'true'`),
+        'large first subtree expanded'
+      );
+      assert.ok(await evaluate(cdp, `document.querySelectorAll('.json-tree-row').length < 150`));
+      await subtree(2, false);
     }
     await view('text');
     assert.deepEqual(await fingerprint('Raw'), raw);

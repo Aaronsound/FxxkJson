@@ -144,18 +144,61 @@ export function findTreeNodeAtOffset(index: JsonTreeIndex, offset: number) {
 export interface TreeFoldState {
   expandedByDefault: boolean;
   exceptions: ReadonlySet<number>;
+  /** Sorted, disjoint half-open intervals that invert the default. Individual
+   * exceptions invert the resulting state. Leaves need no special entries. */
+  ranges?: readonly (readonly [number, number])[];
 }
 
 export function isTreeNodeExpanded(state: TreeFoldState, id: number) {
-  return state.expandedByDefault !== state.exceptions.has(id);
+  const ranges = state.ranges ?? [];
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (ranges[mid][1] <= id) low = mid + 1;
+    else high = mid;
+  }
+  const inverted = low < ranges.length && ranges[low][0] <= id;
+  return (state.expandedByDefault !== inverted) !== state.exceptions.has(id);
+}
+
+export function setTreeSubtreeExpanded(
+  index: JsonTreeIndex,
+  state: TreeFoldState,
+  id: number,
+  expanded: boolean
+): TreeFoldState {
+  if (id === 1) return { expandedByDefault: expanded, exceptions: new Set() };
+  const end = readTreeNode(index, id).next;
+  const ranges: [number, number][] = [];
+  for (const [start, stop] of state.ranges ?? []) {
+    if (stop <= id || start >= end) ranges.push([start, stop]);
+    else {
+      if (start < id) ranges.push([start, id]);
+      if (stop > end) ranges.push([end, stop]);
+    }
+  }
+  if (expanded !== state.expandedByDefault) ranges.push([id, end]);
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const range of ranges) {
+    const previous = merged.at(-1);
+    if (previous && previous[1] >= range[0]) previous[1] = Math.max(previous[1], range[1]);
+    else merged.push(range);
+  }
+  const exceptions = new Set<number>();
+  for (const exception of state.exceptions) if (exception < id || exception >= end) exceptions.add(exception);
+  return { ...state, exceptions, ranges: merged };
 }
 
 // A fully expanded tree uses implicit row IDs. Otherwise only the visible IDs
 // are stored; collapsed subtrees are skipped in constant time per container.
 export function buildTreeVisibleIds(index: JsonTreeIndex, state: TreeFoldState): Uint32Array | null {
-  if (state.expandedByDefault && !state.exceptions.size) return null;
+  const ranges = state.ranges ?? [];
+  if (state.expandedByDefault && !state.exceptions.size && !ranges.length) return null;
   let rows = new Uint32Array(Math.min(index.count, 4096));
   let length = 0;
+  let rangeIndex = 0;
   for (let id = 1; id <= index.count; ) {
     if (length === rows.length) {
       const grown = new Uint32Array(Math.min(index.count, rows.length * 2));
@@ -164,7 +207,12 @@ export function buildTreeVisibleIds(index: JsonTreeIndex, state: TreeFoldState):
     }
     rows[length++] = id;
     const next = index.records[(id - 1) * STRIDE + Field.Next];
-    id = next > id + 1 && !isTreeNodeExpanded(state, id) ? next : id + 1;
+    if (next > id + 1) {
+      while (rangeIndex < ranges.length && ranges[rangeIndex][1] <= id) rangeIndex++;
+      const inverted = rangeIndex < ranges.length && ranges[rangeIndex][0] <= id;
+      const expanded = (state.expandedByDefault !== inverted) !== state.exceptions.has(id);
+      id = expanded ? id + 1 : next;
+    } else id++;
   }
   return rows.subarray(0, length);
 }

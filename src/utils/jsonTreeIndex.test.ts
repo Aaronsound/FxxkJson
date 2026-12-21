@@ -9,6 +9,9 @@ import {
   treeBranchGuides,
   treeNodeKey,
   treeNodePath,
+  setTreeSubtreeExpanded,
+  isTreeNodeExpanded,
+  type TreeFoldState,
 } from './jsonTreeIndex';
 
 describe('JSON tree index', () => {
@@ -74,5 +77,34 @@ describe('JSON tree index', () => {
     expect(visible?.length).toBe(100001);
     expect(readTreeNode(wide, visible!.at(-1)!).ordinal).toBe(99999);
     expect(wide.records.byteLength).toBe(wide.count * 32);
+  });
+
+  it('supports independent subtree ranges and individual exceptions', () => {
+    const index = buildJsonTreeIndex('{"a":{"x":[1,2],"y":{"z":3}},"b":{"q":4}}');
+    let state: TreeFoldState = { expandedByDefault: false, exceptions: new Set([1, 9]) };
+    state = setTreeSubtreeExpanded(index, state, 2, true);
+    expect(state.ranges).toEqual([[2, 8]]);
+    expect(Array.from(buildTreeVisibleIds(index, state)!)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    state = setTreeSubtreeExpanded(index, state, 3, false);
+    expect(Array.from(buildTreeVisibleIds(index, state)!)).toEqual([1, 2, 3, 6, 7, 8]);
+    expect(isTreeNodeExpanded(state, 3)).toBe(false);
+    state = { ...state, exceptions: new Set([...state.exceptions, 3]) };
+    expect(isTreeNodeExpanded(state, 3)).toBe(true);
+    state = setTreeSubtreeExpanded(index, state, 2, false);
+    expect(state.exceptions.has(3)).toBe(false);
+    expect(Array.from(buildTreeVisibleIds(index, state)!)).toEqual([1, 2, 8]);
+    state = setTreeSubtreeExpanded(index, state, 1, true);
+    expect(buildTreeVisibleIds(index, state)).toBeNull();
+    state = setTreeSubtreeExpanded(index, state, 2, false);
+    expect(Array.from(buildTreeVisibleIds(index, state)!)).toEqual([1, 2, 8, 9]);
+  });
+
+  it('stores a broad expanded subtree as one range and preserves sibling state', () => {
+    const index = buildJsonTreeIndex(`{"big":[${Array(100000).fill('{"a":1}').join(',')}],"other":{"b":1}}`);
+    const state = setTreeSubtreeExpanded(index, { expandedByDefault: false, exceptions: new Set([1]) }, 2, true);
+    expect(state.ranges).toHaveLength(1);
+    expect(state.exceptions.size).toBe(1);
+    expect(buildTreeVisibleIds(index, state)?.length).toBe(index.count - 1);
+    expect(isTreeNodeExpanded(state, index.count - 1)).toBe(false);
   });
 });

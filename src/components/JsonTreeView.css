@@ -27,6 +27,7 @@
 .json-view-switch button {
   padding: 3px 8px;
   font: inherit;
+  font-weight: 600;
   border-radius: 4px;
   background: transparent;
 }
@@ -35,7 +36,6 @@
   background: var(--app-surface-raised);
   color: var(--app-accent-text);
   box-shadow: 0 0 0 1px var(--app-accent-border);
-  font-weight: 600;
 }
 
 .json-tree-search-trigger {
@@ -61,6 +61,8 @@
 
 .json-tree-find {
   flex: 0 0 auto;
+  max-height: 60%;
+  overflow: auto;
   padding: 6px 8px;
 }
 
@@ -75,8 +77,89 @@
 
 .json-tree-search-scope {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-bottom: 5px;
+}
+
+.json-tree-path-find form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.json-tree-path-find input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--json-editor-font-family);
+  font-size: 12px;
+  padding: 5px 7px;
+  color: var(--app-text);
+  background: var(--app-surface-raised);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+}
+
+.json-tree-path-find button {
+  flex: 0 0 auto;
+}
+
+.json-tree-path-status {
+  color: var(--app-text-muted);
+  font-size: 12px;
+  margin-top: 5px;
+  overflow-wrap: anywhere;
+}
+
+.json-tree-search-results {
+  margin-top: 4px;
+  border-top: 1px solid var(--app-border);
+  font-size: 12px;
+}
+
+.json-tree-results-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--app-text-muted);
+}
+
+.json-tree-results-header > button:first-child {
+  margin-right: auto;
+}
+
+.json-tree-results-list {
+  max-height: min(126px, 20vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.json-tree-result {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  text-align: left;
+  padding: 3px 6px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--json-editor-font-family);
+}
+
+.json-tree-result:hover:not(:disabled),
+.json-tree-result.active {
+  background: var(--app-accent-soft);
+}
+
+.json-tree-result > span,
+.json-tree-result > small {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.json-tree-result > small {
+  color: var(--app-text-muted);
 }
 
 .json-tree-search-scope button {
@@ -435,14 +518,42 @@
 }
 
 .json-tree-details-open {
-  flex: 0 0 20px;
-  padding: 0;
+  flex: 0 0 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 10px 0;
   border-left: 1px solid var(--app-border);
   border-radius: 0;
+  background: var(--app-accent-soft);
+  color: var(--app-accent-text);
+  align-self: stretch;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+}
+
+.json-tree-details-open > svg {
+  flex: 0 0 auto;
+}
+
+.json-tree-details-open > span {
+  writing-mode: vertical-rl;
+  white-space: nowrap;
+}
+
+.json-tree-details-open:hover:not(:disabled),
+.json-tree-details-open:focus-visible {
+  color: var(--app-accent-text);
+  background: var(--app-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--app-accent-border);
+}
+
+.json-tree-details-open:disabled {
   background: var(--app-surface);
   color: var(--app-text-muted);
-  align-self: stretch;
-  font-size: 18px;
 }
 
 .json-tree-detail-path {

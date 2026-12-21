@@ -154,6 +154,7 @@ describe('JsonTreeView', () => {
     );
     expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
     expect(document.querySelector('.json-tree-match.active')).toHaveTextContent('name');
+    expect(screen.getByRole('button', { name: /#1 \$\.outer\[0\]\.name/ })).toBeInTheDocument();
     fireEvent.click(screen.getByText('Load more'));
     const next = worker.postMessage.mock.calls.at(-1)![0];
     expect(next).toMatchObject({ type: 'search', start: 20 });
@@ -167,7 +168,7 @@ describe('JsonTreeView', () => {
           next: { offset: 40, local: 0 },
         })
       );
-    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    fireEvent.click(screen.getByRole('button', { name: /#2 \$\.outer\[1\]\.name/ }));
     expect(screen.getByText('$.outer[1].name')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
     expect(screen.getByText('$.outer[0].name')).toBeInTheDocument();
@@ -184,6 +185,67 @@ describe('JsonTreeView', () => {
       })
     );
     expect(screen.queryByText('1/1')).not.toBeInTheDocument();
+  });
+
+  it('pages search results without rendering all matches and permits hiding the list', async () => {
+    const text = JSON.stringify(Array.from({ length: 120 }, () => 'needle'));
+    const { worker, container } = setup({ text, isFindOpen: true, searchTerm: 'needle' });
+    act(() => worker.build());
+    await waitFor(() => expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'search' }));
+    const request = worker.postMessage.mock.calls.at(-1)![0];
+    if (request.type !== 'search') throw new Error('Missing search');
+    act(() =>
+      worker.emit({
+        type: 'search-result',
+        requestId: request.requestId,
+        matches: Array.from(text.matchAll(/"needle"/g), (match) => ({
+          offset: match.index,
+          field: 'value',
+          start: 1,
+          end: 7,
+        })),
+        hasMore: false,
+        next: { offset: text.length, local: 0 },
+      })
+    );
+    expect(container.querySelectorAll('.json-tree-result')).toHaveLength(50);
+    fireEvent.click(screen.getByRole('button', { name: 'Next results page' }));
+    expect(screen.getByText('$[50]')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Next results page' }));
+    expect(container.querySelectorAll('.json-tree-result')).toHaveLength(20);
+    fireEvent.click(screen.getByRole('button', { name: /Search results/ }));
+    expect(container.querySelectorAll('.json-tree-result')).toHaveLength(0);
+  });
+
+  it('locates exact paths, reports errors, and expands or collapses only the requested subtree', async () => {
+    const text = '{"outer":[{"name":"first"},{"name":"second"}],"other":{"child":1},"dup":1,"dup":2}';
+    const { worker, node } = setup({ text, isFindOpen: true });
+    act(() => worker.build());
+    fireEvent.contextMenu(node(2));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Expand node and all descendants' }));
+    expect(node(6)).toBeInTheDocument();
+    expect(node(7)).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.contextMenu(node(2));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Collapse node and all descendants' }));
+    expect(node(3)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'JSON Path' }));
+    const input = screen.getByRole('textbox', { name: 'JSON Path' });
+    const locate = () => fireEvent.click(screen.getByRole('button', { name: 'Go to' }));
+    fireEvent.change(input, { target: { value: '$.outer[1].name' } });
+    locate();
+    await waitFor(() => expect(screen.getByText('Node located')).toBeInTheDocument());
+    expect(node(6)).toHaveAttribute('aria-selected', 'true');
+    expect(node(3)).toHaveAttribute('aria-expanded', 'false');
+    expect(node(7)).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.change(input, { target: { value: '$.outer[2]' } });
+    locate();
+    await waitFor(() => expect(screen.getByText('Node not found')).toBeInTheDocument());
+    fireEvent.change(input, { target: { value: '$.dup' } });
+    locate();
+    await waitFor(() => expect(screen.getByText(/Duplicate keys make this path ambiguous/)).toBeInTheDocument());
+    fireEvent.change(input, { target: { value: '$..name' } });
+    locate();
+    expect(screen.getByText(/Invalid path/)).toBeInTheDocument();
   });
 
   it('restores the browsing state only for the same document revision', () => {
@@ -220,12 +282,21 @@ describe('JsonTreeView', () => {
     vi.mocked(writeTextToClipboard).mockRejectedValueOnce(new Error('clipboard'));
     fireEvent.click(screen.getByText('Copy key'));
     await waitFor(() => expect(screen.getByText('Copy failed')).toBeInTheDocument());
-    fireEvent.click(
-      within(screen.getByRole('region', { name: 'Node details' })).getByRole('button', { name: 'Hide node details' })
-    );
+    const hideDetails = within(screen.getByRole('region', { name: 'Node details' })).getByRole('button', {
+      name: 'Hide node details',
+    });
+    hideDetails.focus();
+    fireEvent.click(hideDetails);
     expect(screen.queryByRole('region', { name: 'Node details' })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Show node details' }));
+    const showDetails = screen.getByRole('button', { name: 'Show node details' });
+    expect(showDetails).toHaveTextContent('Node details');
+    expect(showDetails).toHaveAttribute('aria-expanded', 'false');
+    expect(showDetails).toHaveFocus();
+    fireEvent.click(showDetails);
     expect(screen.getByRole('region', { name: 'Node details' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hide node details' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Hide node details' })).toHaveAttribute('aria-expanded', 'true');
+    expect(node(2)).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('columnheader', { name: 'Key' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Value' })).toBeInTheDocument();
     const divider = screen.getByRole('separator', { name: 'Resize node details' });

@@ -151,6 +151,19 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
       <div className={`editor-pane-header ${isDarkMode ? 'dark' : ''}`}>
         <strong className="editor-pane-header-title">{t('pane.formattedTitle')}</strong>
         <span className={`editor-pane-header-meta ${isDarkMode ? 'dark' : ''}`}>{rightPaneMetaText}</span>
+        {viewMode === 'text' &&
+          (shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer || isLargeFileMode) && (
+            <div className="editor-pane-header-flags">
+              <span
+                className={`editor-pane-header-flag ${shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer ? 'visible' : ''}`}
+              >
+                {t('pane.lightFoldMode')}
+              </span>
+              <span className={`editor-pane-header-flag ${isLargeFileMode ? 'visible' : ''}`}>
+                {t('pane.lightMode')}
+              </span>
+            </div>
+          )}
         {onViewModeChange && (
           <div className="json-view-switch" role="group" aria-label={t('tree.viewMode')}>
             <button type="button" aria-pressed={viewMode === 'text'} onClick={() => onViewModeChange('text')}>
@@ -161,30 +174,19 @@ const RightJsonEditorPane: FC<RightJsonEditorPaneProps> = ({
             </button>
           </div>
         )}
-        {viewMode === 'tree' && (
-          <button
-            type="button"
-            className="json-tree-search-trigger"
-            onClick={onOpenRightFind}
-            title={t('tree.search')}
-            aria-label={t('tree.search')}
-          >
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="6.5" cy="6.5" r="4.5" stroke="currentColor" strokeWidth="1.5" />
-              <path d="M10 10l4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
-          </button>
-        )}
-        {viewMode === 'text' && (
-          <div className="editor-pane-header-flags">
-            <span
-              className={`editor-pane-header-flag ${shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer ? 'visible' : ''}`}
-            >
-              {t('pane.lightFoldMode')}
-            </span>
-            <span className={`editor-pane-header-flag ${isLargeFileMode ? 'visible' : ''}`}>{t('pane.lightMode')}</span>
-          </div>
-        )}
+        <button
+          type="button"
+          className="json-tree-search-trigger"
+          onClick={onOpenRightFind}
+          aria-expanded={isRightFindOpen}
+          title={t(viewMode === 'tree' ? 'tree.search' : 'pane.rightSearchPlaceholder')}
+          aria-label={t(viewMode === 'tree' ? 'tree.search' : 'pane.rightSearchPlaceholder')}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="6.5" cy="6.5" r="4.5" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M10 10l4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
       </div>
       <div className={`editor-pane-body ${isRightFindOpen && viewMode === 'text' ? 'pane-find-open' : ''}`}>
         {isRightFindOpen && viewMode === 'text' && (

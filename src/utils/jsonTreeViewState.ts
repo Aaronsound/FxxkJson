@@ -33,7 +33,9 @@ export function createJsonTreeViewStateCache(limit = 12) {
       }
       // A huge set of single-node changes is bounded as well as the tab count.
       const fold =
-        state.fold.exceptions.size <= 100_000 ? state.fold : { expandedByDefault: false, exceptions: new Set([1]) };
+        state.fold.exceptions.size + (state.fold.ranges?.length ?? 0) * 2 <= 100_000
+          ? state.fold
+          : { expandedByDefault: false, exceptions: new Set([1]) };
       states.set(key, fold === state.fold ? state : { ...state, fold, selected: null, scrollTop: 0, atBottom: false });
       while (states.size > limit) {
         const oldest = states.keys().next().value;

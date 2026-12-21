@@ -17,6 +17,8 @@ interface LargeJsonContextMenuProps {
   isDarkMode: boolean;
   onClose: () => void;
   onToggleFold: (line: number) => void;
+  onExpandSubtree?: (line: number) => void;
+  onCollapseSubtree?: (line: number) => void;
   onCopyPath: (offset: number) => void | Promise<void>;
   onCopyKey: (offset: number) => void | Promise<void>;
   onCopyValue: (offset: number) => void | Promise<void>;
@@ -38,6 +40,8 @@ const LargeJsonContextMenu: React.FC<LargeJsonContextMenuProps> = ({
   isDarkMode,
   onClose,
   onToggleFold,
+  onExpandSubtree,
+  onCollapseSubtree,
   onCopyPath,
   onCopyKey,
   onCopyValue,
@@ -88,6 +92,32 @@ const LargeJsonContextMenu: React.FC<LargeJsonContextMenuProps> = ({
             >
               {isParentCollapsed ? t('context.expandParentFold') : t('context.collapseParentFold')}
             </button>
+          )}
+          {contextMenu.foldLine !== null && onExpandSubtree && onCollapseSubtree && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="large-json-context-menu-item"
+                onClick={() => {
+                  if (contextMenu.foldLine !== null) onExpandSubtree(contextMenu.foldLine);
+                  onClose();
+                }}
+              >
+                {t('tree.expandSubtree')}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="large-json-context-menu-item"
+                onClick={() => {
+                  if (contextMenu.foldLine !== null) onCollapseSubtree(contextMenu.foldLine);
+                  onClose();
+                }}
+              >
+                {t('tree.collapseSubtree')}
+              </button>
+            </>
           )}
         </div>
       )}
