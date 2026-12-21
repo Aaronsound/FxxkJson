@@ -10,6 +10,7 @@ type RightNodeMutationOperation = 'delete-node' | 'rename-node-key';
 type CopyNodeDetailMode = 'path' | 'key' | 'compact-json' | 'formatted-json';
 
 interface UseRightEditorActionsArgs {
+  onEditorReady?: () => void;
   onTextOffset?: (tabId: string, offset: number) => void;
   activeTabIdRef: MutableRefObject<string>;
   applyRightNodeMutationAtOffset: (
@@ -43,6 +44,7 @@ interface UseRightEditorActionsArgs {
 }
 
 export function useRightEditorActions({
+  onEditorReady,
   onTextOffset,
   activeTabIdRef,
   applyRightNodeMutationAtOffset,
@@ -70,6 +72,7 @@ export function useRightEditorActions({
     rightEditorRef.current = editor;
     const currentTabId = activeTabIdRef.current;
     syncRightModel(currentTabId, formattedTextByTabRef.current[currentTabId] ?? '', true);
+    onEditorReady?.();
     const rightEditorFocusContextKey = 'fxxkjsonRightEditorFocused';
     logRightEditorState('right-editor-mounted', currentTabId, {
       wrapLongLines,

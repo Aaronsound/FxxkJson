@@ -1,4 +1,4 @@
-import { type MutableRefObject, useEffect, useRef } from 'react';
+import { type MutableRefObject, useCallback, useEffect, useRef } from 'react';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import type { RightNodeSelection } from '../types/jsonTool';
 
@@ -14,10 +14,19 @@ export function useRightNodeSelectionHighlight({
   selection,
 }: UseRightNodeSelectionHighlightArgs) {
   const decorationIdsRef = useRef<string[]>([]);
+  const decoratedEditorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const selectionRef = useRef({ selection, isDisabled });
+  selectionRef.current = { selection, isDisabled };
 
-  useEffect(() => {
+  const refreshSelectionHighlight = useCallback(() => {
     const editor = editorRef.current;
     const model = editor?.getModel();
+    const { selection, isDisabled } = selectionRef.current;
+    if (decoratedEditorRef.current !== editor) {
+      // Decoration IDs belong to one editor instance, never the replacement.
+      decorationIdsRef.current = [];
+      decoratedEditorRef.current = editor;
+    }
 
     const clearSelectionHighlight = () => {
       if (editor && decorationIdsRef.current.length > 0) {
@@ -50,7 +59,13 @@ export function useRightNodeSelectionHighlight({
         },
       },
     ]);
-  }, [editorRef, isDisabled, selection]);
+  }, [editorRef]);
+
+  useEffect(() => {
+    void selection;
+    void isDisabled;
+    refreshSelectionHighlight();
+  }, [refreshSelectionHighlight, isDisabled, selection]);
 
   useEffect(
     () => () => {
@@ -62,4 +77,5 @@ export function useRightNodeSelectionHighlight({
     },
     [editorRef]
   );
+  return refreshSelectionHighlight;
 }

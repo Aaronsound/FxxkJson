@@ -538,7 +538,7 @@ const App: React.FC = () => {
     ...{ shouldUseDedicatedLeftViewer, shouldUseDedicatedRightViewer },
   });
 
-  useRightNodeSelectionHighlight({
+  const refreshRightNodeHighlight = useRightNodeSelectionHighlight({
     editorRef: rightEditorRef,
     isDisabled: rightViewMode === 'tree' || shouldUseDedicatedRightViewer || isBuildingDedicatedRightViewer,
     selection: activeRightNodeSelection,
@@ -715,6 +715,7 @@ const App: React.FC = () => {
   });
 
   const handleRightMount: OnMount = useRightEditorActions({
+    onEditorReady: refreshRightNodeHighlight,
     onTextOffset: (tabId, offset) => {
       textAnchorRef.current = { documentKey: `${tabId}:${documentMetaByTab[tabId]?.formattedRevision}`, offset };
     },

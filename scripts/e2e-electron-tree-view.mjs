@@ -89,7 +89,7 @@ const details = () => evaluate(cdp, `document.querySelector('.json-tree-details'
 const clickTextWith = async (needle, selector) => {
   const point = await evaluate(
     cdp,
-    `(() => { const element = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(el => el.textContent.includes(${JSON.stringify(needle)})); if (!element) return null; const rect = element.getBoundingClientRect(); return { x: Math.min(rect.right - 3, rect.left + 70), y: rect.top + rect.height / 2 }; })()`
+    `(() => { const element = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).find(el => el.textContent.includes(${JSON.stringify(needle)})); if (!element) return null; const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT); let node; while ((node = walker.nextNode())) { const index = node.textContent.indexOf(${JSON.stringify(needle)}); if (index < 0) continue; const range = document.createRange(); range.setStart(node,index); range.setEnd(node,index+1); const rect = range.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; } return null; })()`
   );
   assert.ok(point, `text target ${needle} must be visible`);
   await cdp.send('Input.dispatchMouseEvent', {
@@ -160,9 +160,13 @@ try {
   await clickTextWith('needle-last', '.right-editor-pane .view-line');
   await view('tree');
   assert.equal(await evaluate(cdp, `document.querySelector('.json-tree-view').dataset.indexSource`), 'cache');
-  assert.equal(
-    await evaluate(cdp, `document.querySelector('.json-tree-row[data-tree-id="10"]')?.getAttribute('aria-selected')`),
-    'true'
+  await waitFor(
+    () =>
+      evaluate(
+        cdp,
+        `document.querySelector('.json-tree-row[data-tree-id="10"]')?.getAttribute('aria-selected') === 'true'`
+      ),
+    'text to tree selected node'
   );
   assert.equal(
     await evaluate(cdp, `document.querySelector('.json-tree-row[data-tree-id="5"]')?.getAttribute('aria-expanded')`),
